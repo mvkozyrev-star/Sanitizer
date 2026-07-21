@@ -2,6 +2,12 @@
 
 Sanitizer is a native Windows application that removes sensitive information from engineering documents, converts large files into structured Markdown with indexed extracted images, and creates a reviewed, AI-ready local package—without uploading the source material.
 
+## Download for Windows
+
+Download the latest self-contained x64 build: **[Sanitizer for Windows](https://github.com/mvkozyrev-star/Sanitizer/releases/latest/download/Sanitizer-1.0.0-win-x64.zip)**.
+
+No .NET installation is required. Extract the ZIP completely, then run `Sanitizer.exe`. Because this release build is not code-signed, Windows SmartScreen may ask you to confirm that you want to run it. See [the portable release guide](docs/portable-release.md) for requirements, integrity verification, and troubleshooting.
+
 ## OpenAI Build Week 2026
 
 **Track:** Work & Productivity  
@@ -12,7 +18,9 @@ Sanitizer was developed with Codex as the primary engineering collaborator. Code
 
 ### Judge quick start
 
-Prerequisites: Windows 11 and the .NET SDK selected by `global.json`. A repository-local SDK is included in the development workspace but is not required in a clone.
+For the fastest evaluation, use the downloadable Windows build above and the fictional files in `samples/demo-input` with the reusable policy in `samples/demo-policy.json`.
+
+To run from source instead, use Windows 11 and the .NET SDK selected by `global.json`:
 
 ```powershell
 dotnet restore DocumentProcessor.sln
@@ -21,7 +29,7 @@ dotnet test DocumentProcessor.sln --no-build
 dotnet run --project src\DocumentProcessor.App\DocumentProcessor.App.csproj -p:Platform=x64
 ```
 
-Then follow [samples/README.md](samples/README.md) with the fictional files in `samples/demo-input` and the reusable policy in `samples/demo-policy.json`.
+Then follow [samples/README.md](samples/README.md).
 
 ## What it does
 
@@ -52,6 +60,14 @@ Create an unsigned x64 MSIX test package:
 ```
 
 The checked-in manifest uses a development identity. Microsoft Store publication still requires a reserved Partner Center identity, production signing, certification, listing details, and clean-device validation.
+
+Create the same self-contained portable ZIP used by the GitHub release:
+
+```powershell
+.\scripts\Build-PortableRelease.ps1 -Version 1.0.0
+```
+
+The script publishes with `Properties/PublishProfiles/Portable-x64.pubxml`, smoke-tests the executable without a machine-wide .NET runtime, and writes the ZIP plus its SHA-256 checksum to `artifacts/release`.
 
 ## Architecture
 
