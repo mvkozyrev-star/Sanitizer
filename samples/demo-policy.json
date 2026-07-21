@@ -1,0 +1,30 @@
+[
+  {
+    "ruleId": "b7d59b9c-680e-4a2e-a702-79883408d5b6",
+    "find": "Acme Thermal Systems",
+    "action": 1,
+    "replacement": "[CUSTOMER]",
+    "matchCase": false,
+    "wholeWord": true,
+    "matchVariations": false,
+    "scope": 1,
+    "currentFilePath": null,
+    "targets": 29,
+    "isEnabled": true,
+    "precedence": 10
+  },
+  {
+    "ruleId": "2310d04a-ae03-4c77-8826-ab9b1bf48bb3",
+    "find": "Project Nightfall",
+    "action": 0,
+    "replacement": null,
+    "matchCase": false,
+    "wholeWord": true,
+    "matchVariations": false,
+    "scope": 1,
+    "currentFilePath": null,
+    "targets": 29,
+    "isEnabled": true,
+    "precedence": 20
+  }
+]

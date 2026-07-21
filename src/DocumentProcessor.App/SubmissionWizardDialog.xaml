@@ -1,0 +1,128 @@
+<ContentDialog
+    x:Class="DocumentProcessor.App.SubmissionWizardDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:DocumentProcessor.App"
+    Title="Add files or folders"
+    PrimaryButtonText="Next"
+    SecondaryButtonText="Back"
+    CloseButtonText="Cancel"
+    PrimaryButtonClick="PrimaryButton_Click"
+    SecondaryButtonClick="SecondaryButton_Click"
+    MinWidth="780">
+    <Grid x:Name="DropSurface" MinHeight="520" MaxHeight="700" AllowDrop="True" DragOver="DropSurface_DragOver" Drop="DropSurface_Drop">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,0,0,16">
+            <TextBlock Text="1  Select material" FontWeight="SemiBold" Opacity="{x:Bind Step1Opacity, Mode=OneTime}" />
+            <TextBlock Text="2  Describe" FontWeight="SemiBold" Opacity="{x:Bind Step2Opacity, Mode=OneTime}" />
+            <TextBlock Text="3  Sanitization" FontWeight="SemiBold" Opacity="{x:Bind Step3Opacity, Mode=OneTime}" />
+            <TextBlock Text="4  Review" FontWeight="SemiBold" Opacity="{x:Bind Step4Opacity, Mode=OneTime}" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <Grid>
+                <StackPanel Visibility="{x:Bind ViewModel.Step1Visibility, Mode=OneWay}" Spacing="14">
+                    <TextBlock Text="Select material" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Drop files or folders here, or use the buttons below. Originals will be copied into the project and never overwritten." TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Browse for files" Click="AddFiles_Click" />
+                        <Button Content="Browse for folder" Click="AddFolder_Click" />
+                    </StackPanel>
+                    <ListView ItemsSource="{x:Bind ViewModel.Sources}" SelectionMode="None" MinHeight="180">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:SubmissionSourceItemViewModel">
+                                <Grid Padding="4" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel><TextBlock Text="{x:Bind DisplayName}" FontWeight="SemiBold"/><TextBlock Text="{x:Bind Detail}" Opacity="0.68"/></StackPanel>
+                                    <Button Grid.Column="1" Content="Remove" Tag="{x:Bind}" Click="RemoveSource_Click" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <InfoBar IsOpen="True" Severity="Informational" Title="Selection summary" Message="{x:Bind ViewModel.SourceSummary, Mode=OneWay}" />
+                </StackPanel>
+
+                <StackPanel Visibility="{x:Bind ViewModel.Step2Visibility, Mode=OneWay}" Spacing="12">
+                    <TextBlock Text="Describe submission" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBox Header="Submission name *" Text="{x:Bind ViewModel.SubmissionName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <TextBox Header="Project phase" Text="{x:Bind ViewModel.ProjectPhase, Mode=TwoWay}" />
+                        <TextBox Grid.Column="1" Header="Discipline" Text="{x:Bind ViewModel.Discipline, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <TextBox Header="Document status" Text="{x:Bind ViewModel.DocumentStatus, Mode=TwoWay}" />
+                        <CalendarDatePicker Grid.Column="1" Header="Issue date" Date="{x:Bind ViewModel.IssueDate, Mode=TwoWay}" />
+                    </Grid>
+                    <CheckBox Content="Detect revision from documents" IsChecked="{x:Bind ViewModel.DetectRevision, Mode=TwoWay}" />
+                    <TextBox Header="Revision" IsEnabled="{x:Bind ViewModel.RevisionEntryEnabled, Mode=OneWay}" Text="{x:Bind ViewModel.Revision, Mode=TwoWay}" />
+                    <TextBox Header="Notes" AcceptsReturn="True" MinHeight="90" TextWrapping="Wrap" Text="{x:Bind ViewModel.Notes, Mode=TwoWay}" />
+                </StackPanel>
+
+                <StackPanel Visibility="{x:Bind ViewModel.Step3Visibility, Mode=OneWay}" Spacing="12">
+                    <TextBlock Text="Sanitization rules" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Add exact words or phrases. Mask replacement is literal text and never includes the source value automatically." TextWrapping="Wrap" />
+                    <Grid ColumnSpacing="10"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox Header="Paste multiple phrases, one per line" AcceptsReturn="True" MinHeight="72" Text="{x:Bind ViewModel.BulkRuleFind, Mode=TwoWay}" />
+                        <Button Grid.Column="1" Content="Add all" VerticalAlignment="Bottom" Click="AddBulkRules_Click" />
+                    </Grid>
+                    <Grid ColumnSpacing="10"><Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition/><ColumnDefinition Width="2*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox Header="Find" Text="{x:Bind ViewModel.NewRuleFind, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        <ComboBox Grid.Column="1" Header="Action" SelectedIndex="{x:Bind ViewModel.NewRuleActionIndex, Mode=TwoWay}"><x:String>Delete</x:String><x:String>Mask</x:String></ComboBox>
+                        <TextBox Grid.Column="2" Header="Literal replacement" IsEnabled="{x:Bind ViewModel.IsNewRuleMask, Mode=OneWay}" Text="{x:Bind ViewModel.NewRuleReplacement, Mode=TwoWay}" />
+                        <Button Grid.Column="3" Content="Add rule" VerticalAlignment="Bottom" Click="AddRule_Click" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="16">
+                        <CheckBox Content="Match case" IsChecked="{x:Bind ViewModel.NewRuleMatchCase, Mode=TwoWay}" />
+                        <CheckBox Content="Whole word" IsChecked="{x:Bind ViewModel.NewRuleWholeWord, Mode=TwoWay}" />
+                        <CheckBox Content="Match common variations" IsChecked="{x:Bind ViewModel.NewRuleMatchVariations, Mode=TwoWay}" />
+                        <ComboBox Width="150" Header="Scope" SelectedIndex="{x:Bind ViewModel.NewRuleScopeIndex, Mode=TwoWay}"><x:String>Current file</x:String><x:String>Submission</x:String><x:String>Project</x:String></ComboBox>
+                    </StackPanel>
+                    <TextBlock Text="Targets" FontWeight="SemiBold" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <CheckBox Content="Document content" IsChecked="{x:Bind ViewModel.TargetContent, Mode=TwoWay}" />
+                        <CheckBox Content="Drawings/images" IsChecked="{x:Bind ViewModel.TargetImages, Mode=TwoWay}" />
+                        <CheckBox Content="Metadata" IsChecked="{x:Bind ViewModel.TargetMetadata, Mode=TwoWay}" />
+                        <CheckBox Content="Filenames" IsChecked="{x:Bind ViewModel.TargetFileNames, Mode=TwoWay}" />
+                        <CheckBox Content="Folder names" IsChecked="{x:Bind ViewModel.TargetFolderNames, Mode=TwoWay}" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Import policy" Click="ImportPolicy_Click" />
+                        <Button Content="Export policy" Click="ExportPolicy_Click" />
+                        <Button Content="Edit selected" Click="EditRule_Click" />
+                        <Button Content="Duplicate selected" Click="DuplicateRule_Click" />
+                    </StackPanel>
+                    <ListView ItemsSource="{x:Bind ViewModel.Rules}" SelectedItem="{x:Bind ViewModel.SelectedRule, Mode=TwoWay}" SelectionMode="Single" MinHeight="160">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:SanitizationRuleItemViewModel">
+                                <Grid ColumnSpacing="10" Padding="4"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="2*"/><ColumnDefinition/><ColumnDefinition Width="2*"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <CheckBox IsChecked="{x:Bind IsEnabled, Mode=TwoWay}" AutomationProperties.Name="Enable rule" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Find}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{x:Bind Action}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="{x:Bind Replacement}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="4" Text="{x:Bind Scope}" VerticalAlignment="Center" />
+                                    <Button Grid.Column="5" Content="Remove" Tag="{x:Bind}" Click="RemoveRule_Click" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <InfoBar IsOpen="True" Severity="Informational" Title="Local verification" Message="Text, Office documents, searchable PDFs, images, metadata, and generated paths are processed locally. Visual material remains blocked if Windows OCR cannot verify it." />
+                </StackPanel>
+
+                <StackPanel Visibility="{x:Bind ViewModel.Step4Visibility, Mode=OneWay}" Spacing="14">
+                    <TextBlock Text="Review submission" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="{x:Bind ViewModel.SubmissionName, Mode=OneWay}" FontSize="20" FontWeight="SemiBold" />
+                    <TextBlock Text="{x:Bind ViewModel.SourceSummary, Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind ViewModel.RuleSummary, Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind ViewModel.StorageSummary, Mode=OneWay}" />
+                    <InfoBar IsOpen="True" Severity="Warning" Title="Human review remains required" Message="Processing creates pending review material. Nothing is approved or exported for AI automatically." />
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+
+        <TextBlock Grid.Row="2" Text="{x:Bind ViewModel.ValidationMessage, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" Margin="0,12,0,0" />
+    </Grid>
+</ContentDialog>

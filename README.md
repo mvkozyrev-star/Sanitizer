@@ -1,0 +1,68 @@
+# Sanitizer
+
+Sanitizer is a native Windows application that turns confidential engineering project documents into reviewed, searchable AI workspaces without uploading the source material.
+
+## OpenAI Build Week 2026
+
+**Track:** Work & Productivity  
+**Submission kit:** [submission/DEVPOST_SUBMISSION.md](submission/DEVPOST_SUBMISSION.md)  
+**Demo guide:** [submission/DEMO_SCRIPT.md](submission/DEMO_SCRIPT.md)
+
+Sanitizer was developed with Codex as the primary engineering collaborator. Codex helped turn the product brief into a layered .NET architecture, implement the privacy and review boundaries, build the Windows experience, and continuously validate the result. Before submitting, the builder must add the qualifying `/feedback` session ID and confirm that the cited primary session used GPT-5.6; the application itself remains fully local and does not make OpenAI API calls.
+
+### Judge quick start
+
+Prerequisites: Windows 11 and the .NET SDK selected by `global.json`. A repository-local SDK is included in the development workspace but is not required in a clone.
+
+```powershell
+dotnet restore DocumentProcessor.sln
+dotnet build DocumentProcessor.sln
+dotnet test DocumentProcessor.sln --no-build
+dotnet run --project src\DocumentProcessor.App\DocumentProcessor.App.csproj -p:Platform=x64
+```
+
+Then follow [samples/README.md](samples/README.md) with the fictional files in `samples/demo-input` and the reusable policy in `samples/demo-policy.json`.
+
+## What it does
+
+- Creates portable, local project workspaces and preserves immutable originals.
+- Accepts files, folders, and bounded ZIP archives through a guided submission flow.
+- Applies deterministic Delete and Mask rules to text, metadata, names, and supported visuals.
+- Extracts and normalizes TXT, Markdown, CSV, DOCX, XLSX, PPTX, PDF, and common raster images.
+- Uses local Windows OCR and permanently rewrites verified image pixels.
+- Requires side-by-side human review before sanitized material can be approved.
+- Searches approved content, document IDs, revisions, and equipment-style tags through a local SQLite FTS5 catalog.
+- Exports only approved material into an atomic AI workspace with `AGENTS.md`, `START_HERE.md`, a portable catalog, relationships, and a final prohibited-term scan.
+
+Native CAD and proprietary automation project formats are intentionally unsupported. They are preserved as originals and cannot be approved or exported. See [docs/supported-formats.md](docs/supported-formats.md) for exact limitations and [docs/security-model.md](docs/security-model.md) for the trust boundaries.
+
+## Build, test, and package
+
+The repository is pinned to .NET SDK 10.0.302 in `global.json`. In the original development workspace, these commands can use the repository-local SDK:
+
+```powershell
+.\.dotnet\dotnet.exe build DocumentProcessor.sln
+.\.dotnet\dotnet.exe test DocumentProcessor.sln --no-build
+```
+
+Create an unsigned x64 MSIX test package:
+
+```powershell
+.\.dotnet\dotnet.exe build src\DocumentProcessor.App\DocumentProcessor.App.csproj -p:Platform=x64 -p:Configuration=Release -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false
+```
+
+The checked-in manifest uses a development identity. Microsoft Store publication still requires a reserved Partner Center identity, production signing, certification, listing details, and clean-device validation.
+
+## Architecture
+
+The solution separates policy-rich domain code from Windows-specific processing:
+
+- `DocumentProcessor.Core`: project, job, document, and sanitization models.
+- `DocumentProcessor.Application`: use cases and dependency boundaries.
+- `DocumentProcessor.Processing`: discovery, parsing, deterministic sanitization, and verification.
+- `DocumentProcessor.Storage`: portable project storage and rebuildable search catalog.
+- `DocumentProcessor.Infrastructure`: local orchestration, OCR, rendering, review, and durable queues.
+- `DocumentProcessor.Export`: approved-only AI workspace publication.
+- `DocumentProcessor.App`: WinUI 3 manager and guided workflows.
+
+See [docs/architecture.md](docs/architecture.md) and the repository [AGENTS.md](AGENTS.md) for a faster technical tour.

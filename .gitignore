@@ -1,0 +1,10 @@
+.dotnet/
+.vs/
+**/bin/
+**/obj/
+*.user
+*.suo
+TestResults/
+artifacts/
+AppPackages/
+

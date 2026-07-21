@@ -1,0 +1,63 @@
+<ContentDialog
+    x:Class="DocumentProcessor.App.ReviewQueueDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:DocumentProcessor.App"
+    Title="Review sanitized documents"
+    CloseButtonText="Close"
+    MinWidth="1000">
+    <Grid MinHeight="620" MaxHeight="760" ColumnSpacing="16">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <ListView ItemsSource="{x:Bind ViewModel.Items}" SelectionChanged="Documents_SelectionChanged" SelectionMode="Single">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:ReviewItemViewModel">
+                    <StackPanel Padding="4" Spacing="3">
+                        <TextBlock Text="{x:Bind DocumentId}" FontWeight="SemiBold" />
+                        <TextBlock Text="{x:Bind VerificationLabel}" Opacity="0.68" />
+                    </StackPanel>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <Grid Grid.Column="1" RowSpacing="12">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="260"/><RowDefinition Height="150"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock Text="Original" Style="{StaticResource SubtitleTextBlockStyle}" />
+                <TextBlock Grid.Column="1" Text="Sanitized" Style="{StaticResource SubtitleTextBlockStyle}" />
+            </Grid>
+            <Grid Grid.Row="1" ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBox Text="{x:Bind ViewModel.OriginalContent, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" />
+                <TextBox Grid.Column="1" Text="{x:Bind ViewModel.SanitizedContent, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" />
+            </Grid>
+            <FlipView Grid.Row="2" ItemsSource="{x:Bind ViewModel.VisualPages}" SelectedItem="{x:Bind ViewModel.SelectedVisualPage, Mode=TwoWay}" Visibility="{x:Bind ViewModel.HasVisualPages, Mode=OneWay}" AutomationProperties.Name="Original and sanitized visual pages">
+                <FlipView.ItemTemplate>
+                    <DataTemplate x:DataType="local:ReviewVisualPageItemViewModel">
+                        <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock Text="{x:Bind PageLabel}"/><Image Source="{x:Bind Original}" Stretch="Uniform" MaxHeight="220"/></StackPanel>
+                            <StackPanel Grid.Column="1"><TextBlock Text="Sanitized output"/><Image Source="{x:Bind Sanitized}" Stretch="Uniform" MaxHeight="220"/></StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </FlipView.ItemTemplate>
+            </FlipView>
+            <Grid Grid.Row="3" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <ListView ItemsSource="{x:Bind ViewModel.Occurrences}" SelectedItem="{x:Bind ViewModel.SelectedOccurrence, Mode=TwoWay}" SelectionMode="Single">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:ReviewOccurrenceItemViewModel">
+                            <StackPanel Padding="3"><TextBlock Text="{x:Bind Description}"/><TextBlock Text="{x:Bind Decision}" Opacity="0.68"/></StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                    <Button Content="Restore and mark safe" IsEnabled="{x:Bind ViewModel.CanRestoreOccurrence, Mode=OneWay}" Click="RestoreOccurrence_Click" />
+                    <Button Content="Restore all matching" IsEnabled="{x:Bind ViewModel.CanRestoreOccurrence, Mode=OneWay}" Click="RestoreAllMatching_Click" />
+                </StackPanel>
+            </Grid>
+            <InfoBar Grid.Row="4" IsOpen="True" Severity="Informational" Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
+            <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button Content="Add visual redaction" Click="AddVisualRedaction_Click" IsEnabled="{x:Bind ViewModel.HasVisualPages, Mode=OneWay}" />
+                <Button Content="Approve all verified" Click="ApproveAll_Click" />
+                <Button Content="Reject" IsEnabled="{x:Bind ViewModel.HasSelection, Mode=OneWay}" Click="Reject_Click" />
+                <Button Content="Approve" Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind ViewModel.CanApprove, Mode=OneWay}" Click="Approve_Click" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</ContentDialog>
