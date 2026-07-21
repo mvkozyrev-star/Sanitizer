@@ -60,6 +60,6 @@ The Devpost video must be public on YouTube, shorter than three minutes, include
 
 **Description:**
 
-> Sanitizer is a local Windows document processor that converts confidential engineering files into reviewed, searchable, Codex-ready workspaces. Built with GPT-5.6 and Codex for OpenAI Build Week 2026. `<REPOSITORY URL>`
+> Sanitizer is a local Windows document processor that converts confidential engineering files into reviewed, searchable, Codex-ready workspaces. Built with GPT-5.6 and Codex for OpenAI Build Week 2026. `https://github.com/mvkozyrev-star/Sanitizer`
 
 Use a thumbnail showing the review screen with the caption: **Confidential docs → reviewed AI context**.

@@ -17,7 +17,7 @@ Sanitizer is a local Windows document processor that converts confidential engin
 
 Built with GPT-5.6 and Codex for OpenAI Build Week 2026.
 
-Repository: `<PASTE REPOSITORY URL>`
+Repository: `https://github.com/mvkozyrev-star/Sanitizer`
 
 ## Before publishing
 

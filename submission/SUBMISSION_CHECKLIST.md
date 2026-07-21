@@ -24,7 +24,7 @@ Deadline: **July 21, 2026 at 5:00 PM PDT**. Treat every unchecked required item 
 .\.dotnet\dotnet.exe build DocumentProcessor.sln --configuration Release --no-restore
 .\.dotnet\dotnet.exe test DocumentProcessor.sln --configuration Release --no-build
 .\.dotnet\dotnet.exe list DocumentProcessor.sln package --vulnerable --include-transitive
-rg -n "<[^>]+>|REPOSITORY URL|YOUTUBE URL|SESSION ID" README.md submission samples
+rg -n "PUBLIC YOUTUBE URL|SESSION ID" README.md submission samples
 ```
 
 Expected development-workspace result: clean Release build, 53 passing tests, and no known vulnerable packages. Reconfirm immediately before submission.

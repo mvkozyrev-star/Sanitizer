@@ -7,7 +7,7 @@ Replace every angle-bracket placeholder before submission.
 **Project name:** Sanitizer  
 **Tagline:** Turn confidential engineering documents into reviewed, local, Codex-ready workspaces.  
 **Track:** Work & Productivity  
-**Repository:** `<REPOSITORY URL>`  
+**Repository:** `https://github.com/mvkozyrev-star/Sanitizer`  
 **Demo video:** `<PUBLIC YOUTUBE URL>`  
 **Codex session ID:** `<PASTE THE QUALIFYING /feedback SESSION ID>`
 
