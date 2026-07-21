@@ -1,6 +1,6 @@
 # Sanitizer
 
-Sanitizer is a native Windows application that turns confidential engineering project documents into reviewed, searchable AI workspaces without uploading the source material.
+Sanitizer is a native Windows application that removes sensitive information from engineering documents, converts large files into structured Markdown with indexed extracted images, and creates a reviewed, AI-ready local package—without uploading the source material.
 
 ## OpenAI Build Week 2026
 
