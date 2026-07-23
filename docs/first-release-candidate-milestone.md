@@ -18,9 +18,9 @@ Date: 2026-07-21
 
 ## Automated and local validation
 
-- 53 automated unit/integration tests pass.
+- 55 automated unit/integration tests pass.
 - Clean solution build has zero warnings and zero errors.
-- Unsigned 1.0.0.0 x64 and ARM64 MSIX packages build successfully.
+- Unsigned 1.0.2.0 x64 and ARM64 MSIX packages build successfully.
 - Each package contains the appropriate native Skia runtime asset and generated Store artwork.
 - The unpackaged x64 application remains running through a local startup smoke test.
 - Current NuGet audit reports no known vulnerable direct or transitive packages.

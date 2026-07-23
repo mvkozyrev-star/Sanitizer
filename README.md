@@ -4,7 +4,7 @@ Sanitizer is a native Windows application that removes sensitive information fro
 
 ## Download for Windows
 
-Download the latest self-contained x64 build: **[Sanitizer for Windows](https://github.com/mvkozyrev-star/Sanitizer/releases/latest/download/Sanitizer-1.0.0-win-x64.zip)**.
+Download the latest self-contained x64 build: **[Sanitizer for Windows](https://github.com/mvkozyrev-star/Sanitizer/releases/latest/download/Sanitizer-1.0.2-win-x64.zip)**.
 
 No .NET installation is required. Extract the ZIP completely, then run `Sanitizer.exe`. Because this release build is not code-signed, Windows SmartScreen may ask you to confirm that you want to run it. See [the portable release guide](docs/portable-release.md) for requirements, integrity verification, and troubleshooting.
 
@@ -68,7 +68,7 @@ The checked-in manifest uses a development identity. Microsoft Store publication
 Create the same self-contained portable ZIP used by the GitHub release:
 
 ```powershell
-.\scripts\Build-PortableRelease.ps1 -Version 1.0.0
+.\scripts\Build-PortableRelease.ps1 -Version 1.0.2
 ```
 
 The script publishes with `Properties/PublishProfiles/Portable-x64.pubxml`, smoke-tests the executable without a machine-wide .NET runtime, and writes the ZIP plus its SHA-256 checksum to `artifacts/release`.

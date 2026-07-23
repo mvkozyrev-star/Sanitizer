@@ -142,13 +142,60 @@ public sealed partial class MainWindow : Window
     {
         var purpose = new TextBox { Header = "Purpose", PlaceholderText = "Example: Controls sequence review" };
         var summary = new TextBox { Header = "Optional project summary", AcceptsReturn = true, Height = 100, TextWrapping = TextWrapping.Wrap };
-        var disciplines = new TextBox { Header = "Optional disciplines to include", PlaceholderText = "Comma-separated; leave blank for all approved disciplines" };
+        IReadOnlyList<string> availableDisciplines;
+        try
+        {
+            availableDisciplines = await ViewModel.GetAvailableExportDisciplinesAsync();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            await ShowErrorAsync("The approved disciplines could not be loaded", $"The project was not changed. {exception.Message}");
+            return;
+        }
+
+        var disciplineChoices = availableDisciplines
+            .Select(discipline => (Discipline: discipline, CheckBox: new CheckBox { Content = discipline, IsChecked = true }))
+            .ToArray();
+        var disciplineSection = new StackPanel { Spacing = 6 };
+        disciplineSection.Children.Add(new TextBlock { Text = "Disciplines to include", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        if (disciplineChoices.Length == 0)
+        {
+            disciplineSection.Children.Add(new TextBlock
+            {
+                Text = "No discipline labels are assigned to approved documents. All approved documents will be included.",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.68,
+            });
+        }
+        else
+        {
+            disciplineSection.Children.Add(new TextBlock
+            {
+                Text = "Select one or more disciplines. All are selected by default.",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.68,
+            });
+            var disciplineList = new StackPanel { Spacing = 2 };
+            foreach (var choice in disciplineChoices)
+            {
+                disciplineList.Children.Add(choice.CheckBox);
+            }
+
+            disciplineSection.Children.Add(new ScrollViewer
+            {
+                Content = disciplineList,
+                MaxHeight = 160,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            });
+        }
+
         var includeVisuals = new CheckBox { Content = "Include sanitized drawings and images", IsChecked = true };
         var includeSuperseded = new CheckBox { Content = "Include records marked as superseded", IsChecked = false };
         var details = new StackPanel { Spacing = 12 };
         details.Children.Add(purpose);
         details.Children.Add(summary);
-        details.Children.Add(disciplines);
+        details.Children.Add(disciplineSection);
         details.Children.Add(includeVisuals);
         details.Children.Add(includeSuperseded);
         var dialog = new ContentDialog
@@ -159,6 +206,12 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "Cancel",
             XamlRoot = Content.XamlRoot,
         };
+        foreach (var choice in disciplineChoices)
+        {
+            choice.CheckBox.Click += (_, _) =>
+                dialog.IsPrimaryButtonEnabled = disciplineChoices.Any(item => item.CheckBox.IsChecked == true);
+        }
+
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
         {
             return;
@@ -175,7 +228,13 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var disciplineFilter = disciplines.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var selectedDisciplines = disciplineChoices
+                .Where(choice => choice.CheckBox.IsChecked == true)
+                .Select(choice => choice.Discipline)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            IReadOnlySet<string>? disciplineFilter = selectedDisciplines.Count == disciplineChoices.Length
+                ? null
+                : selectedDisciplines;
             var result = await ViewModel.PrepareWorkspaceAsync(folder.Path, purpose.Text, summary.Text, disciplineFilter, includeVisuals.IsChecked == true, includeSuperseded.IsChecked == true);
             await new ContentDialog
             {

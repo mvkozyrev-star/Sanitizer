@@ -1,4 +1,4 @@
-# Sanitizer 1.0.0 for Windows
+# Sanitizer 1.0.2 for Windows
 
 Sanitizer removes sensitive information from confidential engineering documents, converts heavy source files into lightweight Markdown with an indexed set of extracted images, and creates a reviewed, AI-ready package that stays entirely on your local machine.
 

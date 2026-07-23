@@ -54,7 +54,6 @@ public sealed partial class MainWindowViewModel(
     public bool HasSelectedJob => SelectedJob is not null;
     public bool CanRetrySelectedJob => SelectedJob?.CanRetry == true;
 
-    public IReadOnlyList<ProjectCategory> Categories { get; } = ProjectCategory.Defaults;
     public ObservableCollection<ProjectJobItemViewModel> ProjectJobs { get; } = [];
     public ObservableCollection<CatalogSearchItemViewModel> SearchResults { get; } = [];
     public ObservableCollection<RecentProjectItemViewModel> RecentProjects { get; } = [];
@@ -140,13 +139,51 @@ public sealed partial class MainWindowViewModel(
 
         var records = await submissions.GetProjectJobsAsync(ProjectLocation);
         var selectedJobId = SelectedJob?.JobId;
-        ProjectJobs.Clear();
-        foreach (var record in records.Take(20))
+        var refreshedJobs = records
+            .Take(20)
+            .Select(record => new ProjectJobItemViewModel(record))
+            .ToArray();
+
+        for (var index = 0; index < refreshedJobs.Length; index++)
         {
-            ProjectJobs.Add(new ProjectJobItemViewModel(record));
+            var refreshedJob = refreshedJobs[index];
+            var existingIndex = -1;
+            for (var candidateIndex = index; candidateIndex < ProjectJobs.Count; candidateIndex++)
+            {
+                if (ProjectJobs[candidateIndex].JobId == refreshedJob.JobId)
+                {
+                    existingIndex = candidateIndex;
+                    break;
+                }
+            }
+
+            if (existingIndex < 0)
+            {
+                ProjectJobs.Insert(index, refreshedJob);
+                continue;
+            }
+
+            if (existingIndex != index)
+            {
+                ProjectJobs.Move(existingIndex, index);
+            }
+
+            if (!ProjectJobs[index].HasSameDisplayState(refreshedJob))
+            {
+                ProjectJobs[index] = refreshedJob;
+            }
         }
 
-        SelectedJob = ProjectJobs.FirstOrDefault(job => job.JobId == selectedJobId);
+        while (ProjectJobs.Count > refreshedJobs.Length)
+        {
+            ProjectJobs.RemoveAt(ProjectJobs.Count - 1);
+        }
+
+        var refreshedSelection = ProjectJobs.FirstOrDefault(job => job.JobId == selectedJobId);
+        if (!ReferenceEquals(SelectedJob, refreshedSelection))
+        {
+            SelectedJob = refreshedSelection;
+        }
     }
 
     public async Task SearchAsync()
@@ -262,6 +299,11 @@ public sealed partial class MainWindowViewModel(
             : $"Review updated: {approved} approved, {rejected} rejected.";
     }
 
+    public Task<IReadOnlyList<string>> GetAvailableExportDisciplinesAsync(CancellationToken cancellationToken = default) =>
+        HasProject
+            ? exporter.GetAvailableDisciplinesAsync(ProjectLocation, cancellationToken)
+            : Task.FromResult<IReadOnlyList<string>>([]);
+
     public async Task<AiWorkspaceExportResult> PrepareWorkspaceAsync(
         string destinationParent,
         string? purpose,
@@ -309,6 +351,15 @@ public sealed class ProjectJobItemViewModel(JobRecord job)
         ? "No documents were discovered."
         : string.Join(Environment.NewLine, job.Documents.Select(document =>
             $"{document.SourceRelativePath} — {document.StatusMessage} ({document.PercentComplete}%) — {document.UpdatedUtc.LocalDateTime:g}"));
+
+    public bool HasSameDisplayState(ProjectJobItemViewModel other) =>
+        JobId == other.JobId
+        && SubmissionName == other.SubmissionName
+        && Status == other.Status
+        && CanRetry == other.CanRetry
+        && Detail == other.Detail
+        && CurrentDocument == other.CurrentDocument
+        && DocumentHistory == other.DocumentHistory;
 }
 
 public sealed class CatalogSearchItemViewModel(CatalogSearchResult result)

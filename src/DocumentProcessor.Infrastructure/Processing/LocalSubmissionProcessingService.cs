@@ -217,7 +217,9 @@ public sealed class LocalSubmissionProcessingService(
                 var allTargetsSupported = applicableRules
                     .Where(rule => rule.IsEnabled)
                     .All(rule => (rule.Targets & SanitizationTarget.DrawingsAndImages) == 0 ||
-                        (extracted.UnsupportedVisualCount == 0 && (isVisualFormat || extracted.ExtractedImages.Count > 0) && visualPages.Count > 0 && visualPages.All(page => page.VerificationPassed)));
+                        (extracted.UnsupportedVisualCount == 0 &&
+                            ((!isVisualFormat && extracted.ExtractedImages.Count == 0) ||
+                                (visualPages.Count > 0 && visualPages.All(page => page.VerificationPassed)))));
                 var sanitizedRelativePath = $"sanitized/documents/{reviewId}.md";
                 var sanitizedPath = ProjectFileSystem.ResolveInsideRoot(projectRoot, sanitizedRelativePath);
                 await writer.WriteAllTextAsync(
