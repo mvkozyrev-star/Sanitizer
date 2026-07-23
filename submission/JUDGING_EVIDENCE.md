@@ -9,7 +9,7 @@
 - Local OCR, PDF rendering, and visual sanitization: `src/DocumentProcessor.Infrastructure/Processing`.
 - Durable jobs and cancellation quarantine: `src/DocumentProcessor.Infrastructure/Processing`.
 - Approved-only atomic export and final tree scan: `src/DocumentProcessor.Export/AiWorkspaceExportService.cs`.
-- Automated evidence: 53 tests across Core, Processing, Storage, Export, and App test projects.
+- Automated evidence: 55 tests across Core, Processing, Storage, Export, and App test projects.
 
 ## Design and user experience
 

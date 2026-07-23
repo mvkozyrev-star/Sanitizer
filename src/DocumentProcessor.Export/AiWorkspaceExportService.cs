@@ -21,6 +21,10 @@ public sealed record AiWorkspaceExportResult(string WorkspacePath, int DocumentC
 
 public interface IAiWorkspaceExportService
 {
+    Task<IReadOnlyList<string>> GetAvailableDisciplinesAsync(
+        string projectRoot,
+        CancellationToken cancellationToken = default);
+
     Task<AiWorkspaceExportResult> ExportAsync(
         string projectRoot,
         AiWorkspaceExportOptions options,
@@ -35,6 +39,17 @@ public sealed class AiWorkspaceExportService(
     AtomicFileWriter writer) : IAiWorkspaceExportService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public async Task<IReadOnlyList<string>> GetAvailableDisciplinesAsync(
+        string projectRoot,
+        CancellationToken cancellationToken = default) =>
+        (await LoadApprovedCatalogAsync(projectRoot, cancellationToken))
+            .Select(record => record.Discipline?.Trim())
+            .Where(discipline => !string.IsNullOrWhiteSpace(discipline))
+            .Select(discipline => discipline!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(discipline => discipline, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     public async Task<AiWorkspaceExportResult> ExportAsync(
         string projectRoot,

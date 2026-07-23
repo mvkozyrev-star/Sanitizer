@@ -8,7 +8,7 @@
 
 ## Run Sanitizer
 
-1. Download `Sanitizer-1.0.0-win-x64.zip` from the latest GitHub release.
+1. Download `Sanitizer-1.0.2-win-x64.zip` from the latest GitHub release.
 2. Extract the entire ZIP to a writable folder. Do not run the executable from inside the ZIP preview.
 3. Open the extracted folder and run `Sanitizer.exe`.
 4. If Windows SmartScreen appears, select **More info**, verify that the application name is Sanitizer, and select **Run anyway** only if you downloaded it from this repository's release page.
@@ -20,8 +20,8 @@ The release is unsigned, so Windows cannot display a verified publisher. The rep
 Run this command from the folder containing both downloaded files:
 
 ```powershell
-$expected = (Get-Content .\Sanitizer-1.0.0-win-x64.zip.sha256).Split(' ')[0]
-$actual = (Get-FileHash .\Sanitizer-1.0.0-win-x64.zip -Algorithm SHA256).Hash
+$expected = (Get-Content .\Sanitizer-1.0.2-win-x64.zip.sha256).Split(' ')[0]
+$actual = (Get-FileHash .\Sanitizer-1.0.2-win-x64.zip -Algorithm SHA256).Hash
 $actual -eq $expected
 ```
 
@@ -46,7 +46,7 @@ Use the fictional inputs in `samples/demo-input` and import `samples/demo-policy
 From a repository checkout with the .NET SDK selected by `global.json`:
 
 ```powershell
-.\scripts\Build-PortableRelease.ps1 -Version 1.0.0
+.\scripts\Build-PortableRelease.ps1 -Version 1.0.2
 ```
 
 The build script publishes a self-contained WinUI 3 application, performs a startup smoke test with machine-wide .NET discovery disabled, and creates the release ZIP and checksum under `artifacts/release`.

@@ -60,6 +60,29 @@ public sealed class AiWorkspaceExportTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(destination));
     }
 
+    [Fact]
+    public async Task AvailableDisciplinesAreDistinctSortedAndLimitedToApprovedVerifiedDocuments()
+    {
+        var projects = new ProjectFileSystem();
+        await projects.CreateAsync(_root, "Discipline Project");
+        var projectRoot = Path.Combine(_root, "Discipline Project");
+        var records = new[]
+        {
+            new { documentId = "DOC-1", title = "DOC-1", approvalStatus = "approved", sanitizationStatus = "verified", markdownPath = "sanitized/documents/1.md", sourceHash = "sha256:1", discipline = "Mechanical" },
+            new { documentId = "DOC-2", title = "DOC-2", approvalStatus = "approved", sanitizationStatus = "verified", markdownPath = "sanitized/documents/2.md", sourceHash = "sha256:2", discipline = "controls" },
+            new { documentId = "DOC-3", title = "DOC-3", approvalStatus = "approved", sanitizationStatus = "verified", markdownPath = "sanitized/documents/3.md", sourceHash = "sha256:3", discipline = " mechanical " },
+            new { documentId = "DOC-4", title = "DOC-4", approvalStatus = "rejected", sanitizationStatus = "verified", markdownPath = "sanitized/documents/4.md", sourceHash = "sha256:4", discipline = "Electrical" },
+            new { documentId = "DOC-5", title = "DOC-5", approvalStatus = "approved", sanitizationStatus = "pending", markdownPath = "sanitized/documents/5.md", sourceHash = "sha256:5", discipline = "Process" },
+        };
+        await File.WriteAllTextAsync(
+            Path.Combine(projectRoot, "index", "catalog.jsonl"),
+            string.Join('\n', records.Select(record => JsonSerializer.Serialize(record))) + "\n");
+
+        var disciplines = await CreateService(projects).GetAvailableDisciplinesAsync(projectRoot);
+
+        Assert.Equal(["controls", "Mechanical"], disciplines);
+    }
+
     private static AiWorkspaceExportService CreateService(ProjectFileSystem projects) => new(
         projects, new JsonProjectPolicyStore(new AtomicFileWriter()), new TextSanitizationEngine(), new TextProhibitedTermVerifier(), new AtomicFileWriter());
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, true); }

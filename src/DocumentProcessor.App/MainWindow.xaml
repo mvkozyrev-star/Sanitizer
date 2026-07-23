@@ -9,7 +9,7 @@
     Title="Sanitizer">
     <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300" />
+            <ColumnDefinition Width="280" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
@@ -21,7 +21,6 @@
                     <RowDefinition Height="180" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBlock Text="Projects" Style="{StaticResource TitleTextBlockStyle}" />
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="0,16,0,16">
@@ -39,16 +38,7 @@
                     <Button Content="Open selected" Click="OpenRecent_Click" IsEnabled="{x:Bind ViewModel.HasSelectedRecentProject, Mode=OneWay}" />
                     <Button Content="Remove" Click="RemoveRecent_Click" IsEnabled="{x:Bind ViewModel.HasSelectedRecentProject, Mode=OneWay}" ToolTipService.ToolTip="Removes only this shortcut; the project folder is never deleted." />
                 </StackPanel>
-                <TreeView Grid.Row="4" ItemsSource="{x:Bind ViewModel.Categories}">
-                    <TreeView.ItemTemplate>
-                        <DataTemplate>
-                            <Grid MinHeight="36">
-                                <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center" />
-                            </Grid>
-                        </DataTemplate>
-                    </TreeView.ItemTemplate>
-                </TreeView>
-                <StackPanel Grid.Row="5" Spacing="4">
+                <StackPanel Grid.Row="4" Spacing="4" VerticalAlignment="Bottom">
                     <TextBlock Text="Local processing" FontWeight="SemiBold" />
                     <TextBlock Text="Documents stay on this computer." TextWrapping="Wrap" Opacity="0.72" />
                     <Button Content="Privacy and support" Click="Privacy_Click" HorizontalAlignment="Left" Margin="0,6,0,0" />
@@ -76,32 +66,46 @@
                 </NavigationView.MenuItems>
             </NavigationView>
 
-            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Spacing="24" MaxWidth="1080" HorizontalAlignment="Left">
                     <TextBlock Text="Project overview" Style="{StaticResource SubtitleTextBlockStyle}" />
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" /><ColumnDefinition Width="160" />
+                            <ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.TotalDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Total documents"/></StackPanel></Border>
-                        <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="0" FontSize="28"/><TextBlock Text="Processing"/></StackPanel></Border>
-                        <Border Grid.Column="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.ReviewRequiredDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Needs review"/></StackPanel></Border>
-                        <Border Grid.Column="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.ApprovedDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Approved"/></StackPanel></Border>
-                        <Border Grid.Column="4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.UnsupportedDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Unsupported"/></StackPanel></Border>
+                        <Border Grid.Column="0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.TotalDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Total documents" TextWrapping="Wrap"/></StackPanel></Border>
+                        <Border Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="0" FontSize="28"/><TextBlock Text="Processing" TextWrapping="Wrap"/></StackPanel></Border>
+                        <Border Grid.Column="2" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.ReviewRequiredDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Needs review" TextWrapping="Wrap"/></StackPanel></Border>
+                        <Border Grid.Column="3" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.ApprovedDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Approved" TextWrapping="Wrap"/></StackPanel></Border>
+                        <Border Grid.Column="4" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Padding="16"><StackPanel><TextBlock Text="{x:Bind ViewModel.UnsupportedDocuments, Mode=OneWay}" FontSize="28"/><TextBlock Text="Unsupported" TextWrapping="Wrap"/></StackPanel></Border>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Grid ColumnSpacing="12" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Button Content="Add files or folders" Style="{StaticResource AccentButtonStyle}" Click="AddMaterial_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
-                        <Button Content="Review pending documents" Click="ReviewDocuments_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
-                        <Button Content="Prepare AI Workspace" Click="PrepareWorkspace_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" ToolTipService.ToolTip="Creates a verified workspace containing approved sanitized documents only." />
-                        <Button Content="Rename project" Click="RenameProject_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
-                        <Button Content="Archive project" Click="ArchiveProject_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
-                    </StackPanel>
+                        <Button Grid.Column="1" Content="Review pending documents" Click="ReviewDocuments_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
+                        <Button Grid.Column="2" Content="Prepare AI Workspace" Click="PrepareWorkspace_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" ToolTipService.ToolTip="Creates a verified workspace containing approved sanitized documents only." />
+                        <Button Grid.Row="1" Content="Rename project" Click="RenameProject_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
+                        <Button Grid.Row="1" Grid.Column="1" Content="Archive project" Click="ArchiveProject_Click" IsEnabled="{x:Bind ViewModel.HasProject, Mode=OneWay}" />
+                    </Grid>
                     <TextBlock Text="Search approved documents" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBox Width="420" Text="{x:Bind ViewModel.SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Document number, equipment tag, or phrase" AutomationProperties.Name="Search approved documents" />
-                        <Button Content="Search" Click="Search_Click" />
-                        <Button Content="Rebuild search index" Click="RebuildSearch_Click" />
-                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox MinWidth="240" Text="{x:Bind ViewModel.SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Document number, equipment tag, or phrase" AutomationProperties.Name="Search approved documents" />
+                        <Button Grid.Column="1" Content="Search" Click="Search_Click" />
+                        <Button Grid.Column="2" Content="Rebuild search index" Click="RebuildSearch_Click" />
+                    </Grid>
                     <ListView ItemsSource="{x:Bind ViewModel.SearchResults}" SelectionMode="None" MaxHeight="260">
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:CatalogSearchItemViewModel">

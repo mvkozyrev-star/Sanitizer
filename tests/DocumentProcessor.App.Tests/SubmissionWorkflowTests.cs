@@ -125,6 +125,39 @@ public sealed class SubmissionWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task DocxWithoutVisuals_PassesSelectedVisualTargetVacuously()
+    {
+        var sourceRoot = Directory.CreateDirectory(Path.Combine(_root, "docx-without-visuals")).FullName;
+        var sourcePath = Path.Combine(sourceRoot, "narrative.docx");
+        CreateOpenXmlPackage(
+            sourcePath,
+            ("word/document.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p><w:r><w:t>ABC Manufacturing narrative</w:t></w:r></w:p></w:body></w:document>"));
+        var projects = new ProjectFileSystem();
+        var project = await projects.CreateAsync(Path.Combine(_root, "docx-projects"), "DOCX Verification");
+        var projectRoot = Path.Combine(_root, "docx-projects", "DOCX Verification");
+        var rule = Rule("ABC Manufacturing", SanitizationAction.Mask, "[CUSTOMER]") with
+        {
+            Targets = SanitizationTarget.DocumentContent | SanitizationTarget.DrawingsAndImages,
+        };
+        var submission = SubmissionDefinition.Create(
+            new SubmissionMetadata { Name = "No visual content" },
+            [new SubmissionSource { Path = sourcePath, Kind = SubmissionSourceKind.File }],
+            [rule]);
+        var job = JobRecord.Create(project.ProjectId, submission);
+        var store = new JsonJobStore();
+        await store.SaveAsync(projectRoot, job);
+        var processor = new LocalSubmissionProcessingService(
+            new FileDiscoveryService(), new SourceFileService(), new TextDocumentAdapter(),
+            new TextSanitizationEngine(), new TextProhibitedTermVerifier(), new AtomicFileWriter(), store);
+
+        var outcome = await processor.ProcessAsync(projectRoot, job);
+
+        Assert.True(Assert.Single(outcome.Documents).VerificationPassed);
+        var reviews = new LocalTextReviewService(store, new TextSanitizationEngine(), new TextProhibitedTermVerifier(), new AtomicFileWriter());
+        Assert.True(Assert.Single(await reviews.GetPendingAsync(projectRoot)).CanApprove);
+    }
+
+    [Fact]
     public async Task CurrentFileRule_AppliesOnlyToItsSelectedFile()
     {
         var sourceRoot = Directory.CreateDirectory(Path.Combine(_root, "scope-source")).FullName;
@@ -263,6 +296,17 @@ public sealed class SubmissionWorkflowTests : IDisposable
         Scope = SanitizationScope.Submission,
         WholeWord = true,
     };
+
+    private static void CreateOpenXmlPackage(string path, params (string Name, string Content)[] entries)
+    {
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        foreach (var entry in entries)
+        {
+            using var stream = archive.CreateEntry(entry.Name).Open();
+            var bytes = Encoding.UTF8.GetBytes(entry.Content);
+            stream.Write(bytes);
+        }
+    }
 
     public void Dispose()
     {

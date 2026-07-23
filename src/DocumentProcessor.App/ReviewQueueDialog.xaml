@@ -5,9 +5,13 @@
     xmlns:local="using:DocumentProcessor.App"
     Title="Review sanitized documents"
     CloseButtonText="Close"
-    MinWidth="1000">
-    <Grid MinHeight="620" MaxHeight="760" ColumnSpacing="16">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="240"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    MinWidth="900">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMinWidth">900</x:Double>
+        <x:Double x:Key="ContentDialogMaxWidth">1200</x:Double>
+    </ContentDialog.Resources>
+    <Grid MinHeight="600" MaxHeight="720" ColumnSpacing="16">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <ListView ItemsSource="{x:Bind ViewModel.Items}" SelectionChanged="Documents_SelectionChanged" SelectionMode="Single">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="local:ReviewItemViewModel">

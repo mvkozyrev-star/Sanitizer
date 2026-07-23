@@ -4,7 +4,7 @@ Sanitizer is a native Windows application that removes sensitive information fro
 
 ## Download for Windows
 
-Download the latest self-contained x64 build: **[Sanitizer for Windows](https://github.com/mvkozyrev-star/Sanitizer/releases/latest/download/Sanitizer-1.0.0-win-x64.zip)**.
+Download the latest self-contained x64 build: **[Sanitizer for Windows](https://github.com/mvkozyrev-star/Sanitizer/releases/latest/download/Sanitizer-1.0.2-win-x64.zip)**.
 
 No .NET installation is required. Extract the ZIP completely, then run `Sanitizer.exe`. Because this release build is not code-signed, Windows SmartScreen may ask you to confirm that you want to run it. See [the portable release guide](docs/portable-release.md) for requirements, integrity verification, and troubleshooting.
 
@@ -14,7 +14,11 @@ No .NET installation is required. Extract the ZIP completely, then run `Sanitize
 **Submission kit:** [submission/DEVPOST_SUBMISSION.md](submission/DEVPOST_SUBMISSION.md)  
 **Demo guide:** [submission/DEMO_SCRIPT.md](submission/DEMO_SCRIPT.md)
 
-Sanitizer was developed with Codex as the primary engineering collaborator. Codex helped turn the product brief into a layered .NET architecture, implement the privacy and review boundaries, build the Windows experience, and continuously validate the result. Before submitting, the builder must add the qualifying `/feedback` session ID and confirm that the cited primary session used GPT-5.6; the application itself remains fully local and does not make OpenAI API calls.
+### Built with Codex and GPT-5.6 Sol
+
+Sanitizer was built end-to-end with **Codex using GPT-5.6 Sol at Medium reasoning effort** throughout the entire project. Codex served as the primary engineering collaborator across product planning, architecture, implementation, the native Windows experience, privacy and review controls, automated testing, debugging, executable packaging, documentation, demo preparation, and the GitHub release.
+
+The human builder directed the product requirements and made the key privacy and workflow decisions. GPT-5.6 Sol and Codex helped translate those decisions into a tested, fully functional product. Sanitizer itself remains entirely local and does not call GPT-5.6 Sol, the OpenAI API, or any other cloud AI service at runtime.
 
 ### Judge quick start
 
@@ -64,7 +68,7 @@ The checked-in manifest uses a development identity. Microsoft Store publication
 Create the same self-contained portable ZIP used by the GitHub release:
 
 ```powershell
-.\scripts\Build-PortableRelease.ps1 -Version 1.0.0
+.\scripts\Build-PortableRelease.ps1 -Version 1.0.2
 ```
 
 The script publishes with `Properties/PublishProfiles/Portable-x64.pubxml`, smoke-tests the executable without a machine-wide .NET runtime, and writes the ZIP plus its SHA-256 checksum to `artifacts/release`.
