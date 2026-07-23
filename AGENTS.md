@@ -1,5 +1,7 @@
 # Sanitizer repository guide
 
+Read `TECHNICAL_DESIGN.md` before making architecture, processing, persistence, security, review, export, packaging, or product-behavior changes.
+
 ## Mission
 
 Sanitizer prepares confidential engineering documentation for safe, deliberate use with AI tools. Preserve these invariants in every change:

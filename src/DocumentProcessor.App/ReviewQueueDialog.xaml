@@ -57,8 +57,41 @@
             </Grid>
             <InfoBar Grid.Row="4" IsOpen="True" Severity="Informational" Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" />
             <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                <Button Content="Add visual redaction" Click="AddVisualRedaction_Click" IsEnabled="{x:Bind ViewModel.HasVisualPages, Mode=OneWay}" />
-                <Button Content="Approve all verified" Click="ApproveAll_Click" />
+                <Button Content="Add visual redaction" IsEnabled="{x:Bind ViewModel.HasVisualPages, Mode=OneWay}">
+                    <Button.Flyout>
+                        <Flyout x:Name="VisualRedactionFlyout">
+                            <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Width="360" Spacing="8">
+                                    <TextBlock Text="Add visual redaction region" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                    <TextBlock Text="Describe the rectangle as percentages of the displayed page. The sanitized image will be rewritten; the original is unchanged." TextWrapping="Wrap" />
+                                    <NumberBox x:Name="RedactionLeft" Header="From left edge (%)" Minimum="0" Maximum="99" Value="10" SpinButtonPlacementMode="Inline" />
+                                    <NumberBox x:Name="RedactionTop" Header="From top edge (%)" Minimum="0" Maximum="99" Value="10" SpinButtonPlacementMode="Inline" />
+                                    <NumberBox x:Name="RedactionWidth" Header="Region width (%)" Minimum="1" Maximum="100" Value="20" SpinButtonPlacementMode="Inline" />
+                                    <NumberBox x:Name="RedactionHeight" Header="Region height (%)" Minimum="1" Maximum="100" Value="10" SpinButtonPlacementMode="Inline" />
+                                    <TextBox x:Name="RedactionReplacement" Header="Optional mask text" PlaceholderText="Leave blank for a solid redaction" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                                        <Button Content="Cancel" Click="CancelVisualRedaction_Click" />
+                                        <Button x:Name="ApplyVisualRedactionButton" Content="Apply and verify" Style="{StaticResource AccentButtonStyle}" Click="ApplyVisualRedaction_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+                <Button Content="Approve all verified" IsEnabled="{x:Bind ViewModel.CanApproveAny, Mode=OneWay}">
+                    <Button.Flyout>
+                        <Flyout x:Name="ApproveAllFlyout">
+                            <StackPanel Width="360" Spacing="12">
+                                <TextBlock Text="Approve all verified documents?" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="Only documents that passed every selected verification target will be approved. Blocked documents remain pending." TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                                    <Button Content="Cancel" Click="CancelApproveAll_Click" />
+                                    <Button x:Name="ConfirmApproveAllButton" Content="Approve verified" Style="{StaticResource AccentButtonStyle}" Click="ConfirmApproveAll_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
                 <Button Content="Reject" IsEnabled="{x:Bind ViewModel.HasSelection, Mode=OneWay}" Click="Reject_Click" />
                 <Button Content="Approve" Style="{StaticResource AccentButtonStyle}" IsEnabled="{x:Bind ViewModel.CanApprove, Mode=OneWay}" Click="Approve_Click" />
             </StackPanel>

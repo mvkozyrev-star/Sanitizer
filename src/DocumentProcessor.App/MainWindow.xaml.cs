@@ -131,11 +131,18 @@ public sealed partial class MainWindow : Window
 
     private async void ReviewDocuments_Click(object sender, RoutedEventArgs e)
     {
-        var reviewViewModel = _services.GetRequiredService<ReviewQueueViewModel>();
-        await reviewViewModel.InitializeAsync(ViewModel.ProjectLocation);
-        var dialog = new ReviewQueueDialog(reviewViewModel) { XamlRoot = Content.XamlRoot };
-        await dialog.ShowAsync();
-        ViewModel.ApplyReviewDecisions(reviewViewModel.ApprovedCount, reviewViewModel.RejectedCount);
+        try
+        {
+            var reviewViewModel = _services.GetRequiredService<ReviewQueueViewModel>();
+            await reviewViewModel.InitializeAsync(ViewModel.ProjectLocation);
+            var dialog = new ReviewQueueDialog(reviewViewModel) { XamlRoot = Content.XamlRoot };
+            await dialog.ShowAsync();
+            ViewModel.ApplyReviewDecisions(reviewViewModel.ApprovedCount, reviewViewModel.RejectedCount);
+        }
+        catch (Exception exception)
+        {
+            await ShowErrorAsync("Review could not continue", $"The project and original documents remain safe. {exception.Message}");
+        }
     }
 
     private async void PrepareWorkspace_Click(object sender, RoutedEventArgs e)
@@ -191,13 +198,11 @@ public sealed partial class MainWindow : Window
         }
 
         var includeVisuals = new CheckBox { Content = "Include sanitized drawings and images", IsChecked = true };
-        var includeSuperseded = new CheckBox { Content = "Include records marked as superseded", IsChecked = false };
         var details = new StackPanel { Spacing = 12 };
         details.Children.Add(purpose);
         details.Children.Add(summary);
         details.Children.Add(disciplineSection);
         details.Children.Add(includeVisuals);
-        details.Children.Add(includeSuperseded);
         var dialog = new ContentDialog
         {
             Title = "Prepare AI workspace",
@@ -235,7 +240,7 @@ public sealed partial class MainWindow : Window
             IReadOnlySet<string>? disciplineFilter = selectedDisciplines.Count == disciplineChoices.Length
                 ? null
                 : selectedDisciplines;
-            var result = await ViewModel.PrepareWorkspaceAsync(folder.Path, purpose.Text, summary.Text, disciplineFilter, includeVisuals.IsChecked == true, includeSuperseded.IsChecked == true);
+            var result = await ViewModel.PrepareWorkspaceAsync(folder.Path, purpose.Text, summary.Text, disciplineFilter, includeVisuals.IsChecked == true);
             await new ContentDialog
             {
                 Title = "AI workspace is ready",

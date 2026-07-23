@@ -44,6 +44,7 @@ public sealed partial class SubmissionWizardViewModel(FileDiscoveryService disco
     public partial string BulkRuleFind { get; set; } = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelectedRule))]
     public partial SanitizationRuleItemViewModel? SelectedRule { get; set; }
 
     [ObservableProperty]
@@ -103,6 +104,7 @@ public sealed partial class SubmissionWizardViewModel(FileDiscoveryService disco
     public Visibility Step3Visibility => CurrentStep == 3 ? Visibility.Visible : Visibility.Collapsed;
     public Visibility Step4Visibility => CurrentStep == 4 ? Visibility.Visible : Visibility.Collapsed;
     public bool IsNewRuleMask => NewRuleActionIndex == 1;
+    public bool HasSelectedRule => SelectedRule is not null;
     public bool RevisionEntryEnabled => !DetectRevision;
     public string StorageSummary => FormatBytes(TotalBytes);
     public string SourceSummary => $"{FileCount} file(s), {UnsupportedFileCount} not yet supported, {TemporaryFileCount} temporary file(s) excluded";

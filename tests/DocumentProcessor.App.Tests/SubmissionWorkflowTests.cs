@@ -125,6 +125,44 @@ public sealed class SubmissionWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task ApproveAllVerified_ApprovesEligibleDocumentsAndLeavesBlockedDocumentsPending()
+    {
+        var sourceRoot = Directory.CreateDirectory(Path.Combine(_root, "batch-review-source")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(sourceRoot, "eligible.txt"), "ABC Manufacturing approved");
+        await File.WriteAllTextAsync(Path.Combine(sourceRoot, "blocked.txt"), "Project Apollo blocked");
+        var projects = new ProjectFileSystem();
+        var project = await projects.CreateAsync(Path.Combine(_root, "batch-review-projects"), "Batch Review");
+        var projectRoot = Path.Combine(_root, "batch-review-projects", "Batch Review");
+        var submission = SubmissionDefinition.Create(
+            new SubmissionMetadata { Name = "Batch review" },
+            [new SubmissionSource { Path = sourceRoot, Kind = SubmissionSourceKind.Folder }],
+            [
+                Rule("ABC Manufacturing", SanitizationAction.Mask, "[CUSTOMER]"),
+                Rule("Project Apollo", SanitizationAction.Mask, "ABC Manufacturing"),
+            ]);
+        var job = JobRecord.Create(project.ProjectId, submission);
+        var store = new JsonJobStore();
+        await store.SaveAsync(projectRoot, job);
+        var processor = new LocalSubmissionProcessingService(
+            new FileDiscoveryService(), new SourceFileService(), new TextDocumentAdapter(),
+            new TextSanitizationEngine(), new TextProhibitedTermVerifier(), new AtomicFileWriter(), store);
+        await processor.ProcessAsync(projectRoot, job);
+        var reviews = new LocalTextReviewService(
+            store, new TextSanitizationEngine(), new TextProhibitedTermVerifier(), new AtomicFileWriter());
+        var pendingBefore = await reviews.GetPendingAsync(projectRoot);
+        Assert.Equal(2, pendingBefore.Count);
+        Assert.Single(pendingBefore, document => document.CanApprove);
+        Assert.Single(pendingBefore, document => !document.CanApprove);
+
+        var approved = await reviews.ApproveAllVerifiedAsync(projectRoot);
+
+        Assert.Equal(1, approved);
+        Assert.False(Assert.Single(await reviews.GetPendingAsync(projectRoot)).CanApprove);
+        var catalog = await File.ReadAllLinesAsync(Path.Combine(projectRoot, "index", "catalog.jsonl"));
+        Assert.Single(catalog, line => !string.IsNullOrWhiteSpace(line));
+    }
+
+    [Fact]
     public async Task DocxWithoutVisuals_PassesSelectedVisualTargetVacuously()
     {
         var sourceRoot = Directory.CreateDirectory(Path.Combine(_root, "docx-without-visuals")).FullName;

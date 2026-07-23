@@ -38,6 +38,7 @@ public sealed partial class ReviewQueueViewModel(ITextReviewService reviews) : O
     public partial ReviewOccurrenceItemViewModel? SelectedOccurrence { get; set; }
 
     public bool CanApprove => SelectedItem?.CanApprove == true;
+    public bool CanApproveAny => Items.Any(item => item.CanApprove);
     public bool HasSelection => SelectedItem is not null;
     public bool CanRestoreOccurrence => SelectedItem is not null && SelectedOccurrence is { IsRestored: false };
     public int ApprovedCount { get; private set; }
@@ -52,6 +53,7 @@ public sealed partial class ReviewQueueViewModel(ITextReviewService reviews) : O
             Items.Add(new ReviewItemViewModel(document));
         }
 
+        OnPropertyChanged(nameof(CanApproveAny));
         StatusMessage = Items.Count == 0 ? "No documents are waiting for review." : "Select a document to compare both versions.";
     }
 
@@ -117,6 +119,7 @@ public sealed partial class ReviewQueueViewModel(ITextReviewService reviews) : O
         var item = SelectedItem;
         await reviews.ApproveAsync(_projectRoot, item.ReviewId);
         Items.Remove(item);
+        OnPropertyChanged(nameof(CanApproveAny));
         ApprovedCount++;
         await SelectAsync(null);
         StatusMessage = "Document approved. Its sanitized record was added to the portable catalog.";
@@ -132,6 +135,7 @@ public sealed partial class ReviewQueueViewModel(ITextReviewService reviews) : O
         var item = SelectedItem;
         await reviews.RejectAsync(_projectRoot, item.ReviewId);
         Items.Remove(item);
+        OnPropertyChanged(nameof(CanApproveAny));
         RejectedCount++;
         await SelectAsync(null);
         StatusMessage = "Document rejected and moved to Requires Review.";

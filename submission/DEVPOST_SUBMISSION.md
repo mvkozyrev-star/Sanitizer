@@ -48,7 +48,7 @@ Codex was the primary engineering collaborator. It helped convert the product br
 - Local OCR, visual redaction, and post-redaction verification with no document upload.
 - Deterministic, reusable sanitization policies and side-by-side human review.
 - A portable, searchable output that Codex can understand immediately through generated instructions and relationships.
-- 55 automated tests, a clean Release build, and generated x64 and ARM64 MSIX packages in the development workspace.
+- 56 automated tests, a clean Release build, and generated x64 and ARM64 MSIX packages in the development workspace.
 
 ## What we learned
 

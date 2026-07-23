@@ -26,18 +26,26 @@ public sealed partial class MainWindowViewModel(
     public partial string ProjectLocation { get; set; } = "Create or open a project to begin.";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanReviewDocuments))]
+    [NotifyPropertyChangedFor(nameof(CanPrepareWorkspace))]
+    [NotifyPropertyChangedFor(nameof(CanSearch))]
     public partial bool HasProject { get; set; }
 
     [ObservableProperty]
     public partial int TotalDocuments { get; set; }
 
     [ObservableProperty]
+    public partial int ProcessingDocuments { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanReviewDocuments))]
     public partial int ReviewRequiredDocuments { get; set; }
 
     [ObservableProperty]
     public partial int UnsupportedDocuments { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanPrepareWorkspace))]
     public partial int ApprovedDocuments { get; set; }
 
     [ObservableProperty]
@@ -53,6 +61,9 @@ public sealed partial class MainWindowViewModel(
 
     public bool HasSelectedJob => SelectedJob is not null;
     public bool CanRetrySelectedJob => SelectedJob?.CanRetry == true;
+    public bool CanReviewDocuments => HasProject && ReviewRequiredDocuments > 0;
+    public bool CanPrepareWorkspace => HasProject && ApprovedDocuments > 0;
+    public bool CanSearch => HasProject && !string.IsNullOrWhiteSpace(SearchText);
 
     public ObservableCollection<ProjectJobItemViewModel> ProjectJobs { get; } = [];
     public ObservableCollection<CatalogSearchItemViewModel> SearchResults { get; } = [];
@@ -65,6 +76,7 @@ public sealed partial class MainWindowViewModel(
     public bool HasSelectedRecentProject => SelectedRecentProject is not null;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSearch))]
     public partial string SearchText { get; set; } = string.Empty;
 
     public async Task InitializeAsync()
@@ -138,6 +150,9 @@ public sealed partial class MainWindowViewModel(
         }
 
         var records = await submissions.GetProjectJobsAsync(ProjectLocation);
+        ProcessingDocuments = records
+            .SelectMany(job => job.Documents)
+            .Count(document => IsProcessing(document.Stage));
         var selectedJobId = SelectedJob?.JobId;
         var refreshedJobs = records
             .Take(20)
@@ -251,6 +266,7 @@ public sealed partial class MainWindowViewModel(
         var pending = Path.Combine(ProjectLocation, "review", "pending");
         ReviewRequiredDocuments = Directory.Exists(pending) ? Directory.EnumerateFiles(pending, "*.json").Count() : 0;
         var jobs = await submissions.GetProjectJobsAsync(ProjectLocation);
+        ProcessingDocuments = jobs.SelectMany(job => job.Documents).Count(document => IsProcessing(document.Stage));
         UnsupportedDocuments = jobs.SelectMany(job => job.Documents).Count(document => document.Stage == DocumentProgressStage.Unsupported);
         TotalDocuments = ApprovedDocuments + ReviewRequiredDocuments + UnsupportedDocuments;
     }
@@ -310,7 +326,6 @@ public sealed partial class MainWindowViewModel(
         string? summary,
         IReadOnlySet<string>? disciplines = null,
         bool includeVisuals = true,
-        bool includeSuperseded = false,
         CancellationToken cancellationToken = default)
     {
         if (!HasProject)
@@ -321,11 +336,19 @@ public sealed partial class MainWindowViewModel(
         CurrentWorkMessage = "Checking approved documents and preparing the AI workspace…";
         var result = await exporter.ExportAsync(
             ProjectLocation,
-            new AiWorkspaceExportOptions(destinationParent, purpose, summary, disciplines, includeVisuals, includeSuperseded),
+            new AiWorkspaceExportOptions(destinationParent, purpose, summary, disciplines, includeVisuals),
             cancellationToken);
         CurrentWorkMessage = $"AI workspace created with {result.DocumentCount} approved document(s).";
         return result;
     }
+
+    private static bool IsProcessing(DocumentProgressStage stage) =>
+        stage is DocumentProgressStage.Waiting
+            or DocumentProgressStage.Validating
+            or DocumentProgressStage.CopyingOriginal
+            or DocumentProgressStage.Reading
+            or DocumentProgressStage.Sanitizing
+            or DocumentProgressStage.Verifying;
 
     private void SetSelectedProject(ProjectManifest project, string root)
     {

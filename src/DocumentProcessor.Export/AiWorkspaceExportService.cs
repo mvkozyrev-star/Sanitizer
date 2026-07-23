@@ -14,8 +14,7 @@ public sealed record AiWorkspaceExportOptions(
     string? Purpose = null,
     string? ProjectSummary = null,
     IReadOnlySet<string>? Disciplines = null,
-    bool IncludeVisuals = true,
-    bool IncludeSuperseded = false);
+    bool IncludeVisuals = true);
 
 public sealed record AiWorkspaceExportResult(string WorkspacePath, int DocumentCount, DateTimeOffset CreatedUtc);
 
@@ -79,7 +78,6 @@ public sealed class AiWorkspaceExportService(
         try
         {
             var records = (await LoadApprovedCatalogAsync(projectRoot, cancellationToken))
-                .Where(record => options.IncludeSuperseded || !record.IsSuperseded)
                 .Where(record => options.Disciplines is null || options.Disciplines.Count == 0 || (record.Discipline is not null && options.Disciplines.Contains(record.Discipline)))
                 .ToArray();
             if (records.Length == 0)
@@ -256,6 +254,5 @@ public sealed class AiWorkspaceExportService(
         public string? SourceRelativePath { get; init; }
         public string[] SanitizedVisualPaths { get; init; } = [];
         public string? Discipline { get; init; }
-        public bool IsSuperseded { get; init; }
     }
 }
