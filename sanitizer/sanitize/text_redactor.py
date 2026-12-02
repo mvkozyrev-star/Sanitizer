@@ -107,6 +107,83 @@ def _phone_plausible(span_text: str) -> bool:
     return 7 <= digits <= 15
 
 
+# Single-token words NER repeatedly mislabels as a PERSON on OCR'd technical
+# / engineering scans. Deliberately EXCLUDES words that are also common given
+# names (Mark, Bill, Grant, Will, Chase, Bob, Rob, Guy, Dale) so a real person
+# is never dropped — only build-manual verbs and aero/mechanical terms that
+# are almost never names. Compared case-insensitively against single tokens.
+_PERSON_STOPWORDS = frozenset({
+    # build / fabrication imperatives
+    "drill", "drilling", "ream", "reams", "reaming", "sand", "sanding",
+    "file", "trim", "bend", "rivet", "rivets", "riveting", "weld", "braze",
+    "solder", "glue", "clamp", "deburr", "countersink", "chamfer", "torque",
+    "tighten", "loosen", "fasten", "install", "insert", "attach", "remove",
+    "measure", "position", "fabricate", "assemble", "layout", "scribe",
+    "epoxy", "sandpaper", "laminate",
+    # document furniture
+    "note", "notes", "figure", "table", "section", "detail", "chapter",
+    "appendix", "drawing", "plate",
+    # aero / mechanical terms
+    "chord", "camber", "airfoil", "fuselage", "aileron", "rudder",
+    "elevator", "cowling", "longeron", "empennage", "dihedral", "incidence",
+    "sine", "cosine", "tangent",
+})
+
+
+def _window_garbled(text: str, start: int, end: int, radius: int = 48) -> bool:
+    """True if the span sits inside an OCR-garbled region (equation/table
+    pages render as gibberish full of single chars, digits and symbols). Only
+    consulted for single-token PERSON hits — a name floating in gibberish is
+    almost always gibberish too."""
+    lo = max(0, start - radius)
+    hi = min(len(text), end + radius)
+    window = text[lo:start] + " " + text[end:hi]
+    toks = window.split()
+    if len(toks) < 4:
+        return False  # too little context to judge; don't drop on this basis
+    junk = 0
+    for t in toks:
+        letters = sum(c.isalpha() for c in t)
+        if (len(t) == 1 or any(c.isdigit() for c in t)
+                or letters < 0.5 * len(t)):
+            junk += 1
+    return junk > 0.5 * len(toks)
+
+
+def _person_plausible(text: str, start: int, end: int) -> bool:
+    """Reject the dominant PERSON false-positive shapes on OCR'd technical
+    scans WITHOUT touching real names:
+      * anything with a digit (OCR garble: '54g', '1b')
+      * single letters / pure-symbol fragments
+      * short all-caps abbreviations (CG, TC, MAC) — never a full name
+      * single-token build/aero terms in the stoplist (Drill, Chord, ...)
+      * a single token adrift in a garbled region
+    Multi-word names ('Robert Hovey') and ordinary mixed-case surnames
+    ('Wright', 'Hovey', 'Smith') pass untouched.
+    """
+    s = text[start:end].strip().strip("()[]{}.,;:\"'’- ").strip()
+    if not s:
+        return False
+    if any(c.isdigit() for c in s):
+        return False
+    tokens = s.split()
+    if len(tokens) >= 2:
+        return True  # multi-word name: strong signal, keep
+    tok = tokens[0]
+    letters = [c for c in tok if c.isalpha()]
+    if len(letters) < 2:
+        return False
+    if len(letters) < 0.6 * len(tok):
+        return False
+    if tok.isupper() and len(tok) <= 4:
+        return False
+    if tok.lower() in _PERSON_STOPWORDS:
+        return False
+    if _window_garbled(text, start, end):
+        return False
+    return True
+
+
 def _is_preserved(span_text: str) -> bool:
     s = " ".join(span_text.split()).strip("()[]{}.,;:- ")
     if not s:
@@ -226,11 +303,14 @@ def _redact_segment(
         results = [r for r in results
                    if r.entity_type in ("MONEY", "US_ZIP")
                    or not _is_preserved(text[r.start:r.end])]
-    # Precision filters for the two noisiest NER/regex entities:
+    # Precision filters for the noisiest NER/regex entities:
     #  * ORGANIZATION: drop ordinary contract/legal boilerplate ("the
     #    Agreement", "Party", "FLSA") that NER mislabels as a company.
     #  * PHONE_NUMBER: drop date-like or too-short/too-long hits (e.g. a
     #    "05/22" date or a stray "7-607006" caught on OCR noise).
+    #  * PERSON: drop the false positives that swamp OCR'd technical scans —
+    #    abbreviations (CG), build-manual verbs (Drill), and garble — while
+    #    keeping real names. See _person_plausible.
     from .entities import is_org_boilerplate
     kept = []
     for r in results:
@@ -238,6 +318,9 @@ def _redact_segment(
         if r.entity_type == "ORGANIZATION" and is_org_boilerplate(seg):
             continue
         if r.entity_type == "PHONE_NUMBER" and not _phone_plausible(seg):
+            continue
+        if r.entity_type == "PERSON" and not _person_plausible(
+                text, r.start, r.end):
             continue
         kept.append(r)
     results = kept
