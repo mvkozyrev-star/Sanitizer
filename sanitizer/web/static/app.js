@@ -156,11 +156,21 @@ function applyTheme(t) {
       document.documentElement.removeAttribute("data-theme");
     localStorage.setItem("sanitizer-theme", t || "system");
   } catch (e) { /* storage may be unavailable */ }
+  tellShellTheme(t);
+}
+// The desktop window's title bar is drawn by Windows, outside this page —
+// tell the shell which theme is in use so it can match.
+function tellShellTheme(t) {
+  try {
+    if (window.chrome && window.chrome.webview)
+      window.chrome.webview.postMessage("theme:" + (t === "light" || t === "dark" ? t : "system"));
+  } catch (e) { /* plain browser: no shell */ }
 }
 function currentTheme() {
   try { return localStorage.getItem("sanitizer-theme") || "system"; }
   catch (e) { return "system"; }
 }
+tellShellTheme(currentTheme());
 document.addEventListener("change", (e) => {
   if (e.target && e.target.name === "theme") applyTheme(e.target.value);
 });
@@ -275,6 +285,7 @@ function onProjectChanged() {
   const _ing = $("#ingestedList"); if (_ing) _ing.innerHTML = "";
   const _ingW = $("#ingestedWrap"); if (_ingW) _ingW.hidden = true;
   const _stg = $("#stagedList"); if (_stg) _stg.innerHTML = "";
+  if (!activePoll) { const _q = $("#ingestQueue"); if (_q) _q.innerHTML = ""; }
   const lib = $("#libraryList");
   if (lib) lib.innerHTML = "";
   $("#docDetail").hidden = true;
@@ -528,13 +539,13 @@ async function loadCatalog() {
 const PRESETS = [
   { id: "contracts", name: "Contracts & HR", preserve: false,
     desc: "Agreements, offers, employment files — names, addresses, pay & money, client names, dates.",
-    entities: ["PERSON","ORGANIZATION","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","DATE_TIME","MONEY","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE"] },
+    entities: ["URL","PERSON","ID_NUMBER","ORGANIZATION","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","DATE_TIME","MONEY","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE"] },
   { id: "financial", name: "Financial", preserve: false,
     desc: "Invoices, statements, banking — card & account numbers, amounts, SSNs.",
-    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","US_SSN","US_ITIN","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","CRYPTO","MONEY","LOCATION","US_ZIP","DATE_TIME"] },
+    entities: ["URL","PERSON","ID_NUMBER","EMAIL_ADDRESS","PHONE_NUMBER","US_SSN","US_ITIN","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","CRYPTO","MONEY","LOCATION","US_ZIP","DATE_TIME"] },
   { id: "medical", name: "Medical / HIPAA", preserve: false,
     desc: "Clinical & insurance records — identity, dates, license and account numbers.",
-    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","MEDICAL_LICENSE","DATE_TIME","US_BANK_NUMBER"] },
+    entities: ["URL","PERSON","ID_NUMBER","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","MEDICAL_LICENSE","DATE_TIME","US_BANK_NUMBER","CREDIT_CARD","ORGANIZATION"] },
   { id: "engineering", name: "Engineering / Technical (low-PII)", preserve: true,
     desc: "Specs, drawings, manuals — only people & contact info; leaves part numbers, tags and amounts intact.",
     entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK"] },
@@ -585,6 +596,14 @@ function resetPreset(selSel, descSel) {
   }
 })();
 
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t || !t.dataset || !t.dataset.ent) return;
+  if (t.closest("#policyGrid")) resetPreset("#policyPreset", "#policyPresetDesc");
+  else if (t.closest("#setPolicyGrid")) resetPreset("#setPreset", "#setPresetDesc");
+  else if (t.closest("#wizEntGrid")) resetPreset("#wizPreset", "#wizPresetDesc");
+});
+
 function entityGridHTML(checkedSet, idPrefix) {
   const groups = {};
   for (const e of state.catalog) (groups[e.group] = groups[e.group] || []).push(e);
@@ -608,6 +627,15 @@ function renderPolicy() {
   const checked = new Set(p.policy.entities || []);
   $("#policyGrid").innerHTML = entityGridHTML(checked, "pol");
   resetPreset("#policyPreset", "#policyPresetDesc");
+  const match = PRESETS.find((ps) => {
+    const all = ps.entities === "*" ? state.catalog.map((e) => e.key) : ps.entities;
+    return all.length === checked.size && all.every((k) => checked.has(k))
+      && !!ps.preserve === (p.policy.preserve_engineering !== false);
+  });
+  if (match) {
+    $("#policyPreset").value = match.id;
+    $("#policyPresetDesc").textContent = match.desc;
+  }
   $("#polModel").innerHTML = modelOptionsHTML(p.policy.spacy_model || "auto", false);
   $("#polOcr").checked = !!p.policy.ocr_images;
   $("#polPreserve").checked = p.policy.preserve_engineering !== false;
@@ -638,17 +666,66 @@ $("#savePolicyBtn").addEventListener("click", async () => {
     ignore_terms: $("#polIgnore").value.split("\n")
       .map((s) => s.trim()).filter((s) => s.length >= 2),
   };
+  const before = policyKey(p.policy);
+  const btn = $("#savePolicyBtn");
+  let upd;
+  btn.disabled = true;
   try {
-    const upd = await jfetch(`/api/projects/${p.id}`, {
+    upd = await jfetch(`/api/projects/${p.id}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ policy }),
     });
-    const i = state.projects.findIndex((x) => x.id === p.id);
-    if (i >= 0) state.projects[i] = upd;
-    toast("Policy saved");
-    onProjectChanged();
-  } catch (e) { toast("Save failed: " + e.message); }
+  } catch (e) {
+    toast("Policy was NOT saved: " + e.message, 7000);
+    return;
+  } finally { btn.disabled = false; }
+  // Saved. Nothing below may turn a successful save into a "failed" message.
+  const i = state.projects.findIndex((x) => x.id === p.id);
+  if (i >= 0) state.projects[i] = upd;
+  const when = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  btn.textContent = "Saved ✓";
+  setTimeout(() => { btn.textContent = "Save policy"; }, 2500);
+  toast(`Policy saved for “${upd.name}” at ${when}`);
+  try { onProjectChanged(); } catch (e) { console.error(e); }
+  if (policyKey(upd.policy) !== before) offerReprocess(p.id);
 });
+
+// The settings that change what a sanitized copy looks like.
+function policyKey(pol) {
+  pol = pol || {};
+  const arr = (a) => (a || []).slice().sort();
+  return JSON.stringify([arr(pol.entities), arr(pol.custom_terms), arr(pol.ignore_terms),
+    pol.preserve_engineering !== false, !!pol.ocr_images, !!pol.redact_images,
+    !!pol.anonymize_filenames, pol.default_mode || "reversible", pol.spacy_model || "auto"]);
+}
+
+// Start one job that re-runs stored originals with the current project policy.
+// uids = specific documents; omitted = every document not known to match it.
+async function reprocessDocs(pid, uids) {
+  if (activePoll) { toast("Processing is already running — wait for it to finish."); return; }
+  try {
+    const job = await jfetch(`/api/projects/${pid}/reprocess`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(uids ? { doc_uids: uids } : { outdated: true }),
+    });
+    switchTab("ingest");
+    toast(`Processing ${job.total} document${job.total === 1 ? "" : "s"} again with the current policy…`);
+    startProgress(job.job_id);
+  } catch (e) { toast("Couldn't reprocess: " + e.message); }
+}
+
+// After the project policy changed: offer to bring existing documents in line.
+async function offerReprocess(pid) {
+  try {
+    const data = await jfetch(`/api/projects/${pid}/ingested`);
+    if (state.pid !== pid) return;
+    const n = (data.files || []).filter((f) =>
+      f.doc_uid && f.can_reprocess !== false && f.has_sanitized !== false && f.outdated !== false).length;
+    if (!n) return;
+    if (confirm(`Policy saved.\n\n${n} document${n === 1 ? " was" : "s were"} sanitized with the previous policy. Process ${n === 1 ? "it" : "them"} again now with the new policy?\n\nThe current sanitized ${n === 1 ? "copy is" : "copies are"} replaced. You can also do this later from the Documents list.`))
+      reprocessDocs(pid);
+  } catch (e) { /* the Documents list still shows which copies are out of date */ }
+}
 
 /* ---- delete project (two scopes) ---- */
 function openDelModal() {
@@ -734,26 +811,55 @@ $("#pickFilesBtn").addEventListener("click", () => {
   $("#fileInput").click();
 });
 
-async function loadIngested() {
+let _ingestedSeq = 0;
+async function loadIngested(_retry) {
   if (!state.pid) return;
   const pid = state.pid;
+  const seq = ++_ingestedSeq;
   try {
     const data = await jfetch(`/api/projects/${pid}/ingested`);
     if (state.pid !== pid) return;
+    if (seq !== _ingestedSeq) return;   // a newer refresh is on its way: never paint older data over it
     const files = data.files || [];
     $("#ingestedWrap").hidden = !files.length;
+    let banner = $("#policyBanner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "policyBanner";
+      banner.className = "note";
+      $("#ingestedList").parentNode.insertBefore(banner, $("#ingestedList"));
+    }
+    const stale = files.filter((f) => f.outdated === true && f.can_reprocess !== false && f.doc_uid);
+    banner.hidden = !stale.length;
+    banner.innerHTML = stale.length
+      ? `<span>The project policy changed. ${stale.length} document${stale.length === 1 ? " was" : "s were"} sanitized with the previous policy.</span>
+         <button class="btn small" id="reprocessStaleBtn">Process ${stale.length === 1 ? "it" : "all " + stale.length} again</button>`
+      : "";
+    const sb = $("#reprocessStaleBtn");
+    if (sb) sb.addEventListener("click", () => { sb.disabled = true; reprocessDocs(pid); });
     $("#ingestedList").innerHTML = files.map((f) => {
       const origin = f.source_path
         ? `<br><span class="muted small">${esc(f.source_path)}</span>` : "";
-      // "Customize" re-processes with different settings. Only possible when
-      // the original file's location is known (not for browser uploads).
-      const customBtn = f.source_path
-        ? `<button class="link" data-recustom="${esc(f.source_path)}" title="Re-process this file with different settings">Customize</button>`
+      // "Customize" re-processes with different settings. Always available —
+      // it re-stages from the raw copy Sanitizer kept at ingest time, so it
+      // works for browser-uploaded files too (which have no disk path).
+      const canRe = f.doc_uid && f.can_reprocess !== false;
+      const againBtn = canRe
+        ? `<button class="link" data-reprocess="${esc(f.doc_uid)}" title="Sanitize this file again now, with the project's current policy. Replaces the current sanitized copy.">Process again</button>`
         : "";
+      const customBtn = canRe
+        ? `<button class="link" data-recustom="${esc(f.doc_uid)}" title="Re-process this file with different settings">Customize</button>`
+        : "";
+      let state_ = "";
+      if (f.adopted) state_ = `<span class="badge" title="Found in this folder. The original file is not stored in this project, so it can't be processed again here.">sanitized copy only</span>`;
+      else if (f.has_sanitized === false) state_ = `<span class="badge" title="The sanitized copy was deleted. Use Process again to recreate it.">not sanitized</span>`;
+      else if (f.outdated === true) state_ = `<span class="badge warn" title="The project policy changed after this file was sanitized. Use Process again to apply the current policy.">policy changed</span>`;
+      else if (f.custom) state_ = `<span class="badge" title="Sanitized with its own settings (Customize), not the project policy.">custom settings</span>`;
       return `<div class="srow"><div class="srow-head">
-        <div><strong>${esc(f.source_name)}</strong>${origin}</div>
+        <div><strong>${esc(f.source_name)}</strong> ${state_}${origin}</div>
         <div class="rowtools">
           <span class="muted small">${esc(f.ingested_at || "")}</span>
+          ${againBtn}
           ${customBtn}
           <button class="link danger" data-rmdoc="${esc(f.doc_uid || "")}">Remove</button>
         </div>
@@ -766,31 +872,57 @@ async function loadIngested() {
       try {
         await jfetch(`/api/projects/${pid}/documents/${uid}`, { method: "DELETE" });
         toast("Removed from project — the original file on disk is untouched.");
-        loadIngested(); loadStats();
+        loadIngested(); loadStats(); loadLibrary();
       } catch (e) { toast("Remove failed: " + e.message); b.disabled = false; }
+    }));
+    // Process again: one click. Re-stages the stored original and starts
+    // processing it straight away with the project's current policy.
+    $$("#ingestedList [data-reprocess]").forEach((b) => b.addEventListener("click", async () => {
+      const uid = b.dataset.reprocess;
+      if (!uid) return;
+      if (activePoll) { toast("Processing is already running — wait for it to finish."); return; }
+      b.disabled = true;
+      try {
+        const data = await jfetch(
+          `/api/projects/${pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
+        const staged = data.staged || [];
+        if (!staged.length) throw new Error("no stored copy of the original");
+        const job = await jfetch(`/api/projects/${pid}/process`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: staged.map((s) => ({ stage_id: s.stage_id })), mode: selectedMode() }),
+        });
+        toast("Processing again with the current project policy…");
+        startProgress(job.job_id);
+      } catch (e) {
+        toast("Couldn't process again: " + e.message);
+        b.disabled = false;
+        loadStaged();
+      }
     }));
     // Customize an already-processed file: re-stage its original and open the
     // per-file panel. Re-processing produces the same doc id (hash of the
     // file), so it replaces the existing sanitized copy — no duplicate.
     $$("#ingestedList [data-recustom]").forEach((b) => b.addEventListener("click", async () => {
-      const srcPath = b.dataset.recustom;
-      if (!srcPath) return;
+      const uid = b.dataset.recustom;
+      if (!uid) return;
       b.disabled = true;
       try {
-        const data = await jfetch(`/api/projects/${pid}/stage-paths`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ paths: [srcPath] }),
-        });
-        (data.errors || []).forEach((er) => toast(er));
+        const data = await jfetch(
+          `/api/projects/${pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
         const staged = data.staged || [];
         if (!staged.length) {
-          toast("Couldn't re-add the file — the original may have moved.");
+          toast("Couldn't re-add the file — no stored copy of the original.");
           b.disabled = false; return;
         }
         state.staged.push(...staged);
         renderStaged();
         $("#stagedWrap").hidden = false;
+        switchTab("ingest");
         const sid = staged[0].stage_id;
+        state.restaged = state.restaged || {};
+        state.restaged[sid] = true;
         toggleCustomize(sid);
         const det = document.getElementById("det_" + sid);
         if (det) det.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -800,7 +932,10 @@ async function loadIngested() {
         b.disabled = false;
       }
     }));
-  } catch (e) { /* ignore */ }
+  } catch (e) {
+    // one quiet retry, so a slow first read can't leave the list blank
+    if (!_retry) setTimeout(() => { if (state.pid === pid) loadIngested(true); }, 900);
+  }
 }
 
 function fmtSize(b) {
@@ -913,6 +1048,25 @@ function toggleCustomize(sid) {
     } catch (e) { toast("Could not save override: " + e.message); }
     det.hidden = true;
     renderStaged();
+    // An already-processed file whose own settings just changed: offer to
+    // run it right away instead of leaving it waiting in the list.
+    const sf = state.staged.find((f) => f.stage_id === sid);
+    if (sf && state.restaged && state.restaged[sid] && !activePoll &&
+        confirm(`Settings for “${sf.filename}” changed.\n\nProcess it again now? The current sanitized copy is replaced.`)) {
+      const it = { stage_id: sid };
+      if (state.perFile[sid]) it.entities = state.perFile[sid];
+      if (state.perFileModel[sid]) it.model = state.perFileModel[sid];
+      try {
+        const job = await jfetch(`/api/projects/${state.pid}/process`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: [it], mode: selectedMode() }),
+        });
+        state.staged = state.staged.filter((f) => f.stage_id !== sid);
+        delete state.perFile[sid]; delete state.perFileModel[sid]; delete state.restaged[sid];
+        renderStaged();
+        startProgress(job.job_id);
+      } catch (e) { toast("Could not start: " + e.message); }
+    }
   });
   det.querySelector("[data-reset]").addEventListener("click", async () => {
     delete state.perFile[sid];
@@ -976,7 +1130,13 @@ function startProgress(jobId) {
     let s;
     try { s = await jfetch("/api/ingest/status/" + jobId); } catch (e) { return; }
     renderProgress(s, seen);
-    if (s.done) { clearInterval(activePoll); activePoll = null; loadStats(); loadIngested(); }
+    if (s.done) {
+      if (!activePoll) return;          // another tick already handled the finish
+      clearInterval(activePoll); activePoll = null;
+      loadStats(); loadIngested(); loadLibrary();
+      // and once more shortly after, in case the first read raced the last write
+      setTimeout(() => { loadStats(); loadIngested(); }, 1200);
+    }
   };
   activePoll = setInterval(tick, 400);
   tick();
@@ -1046,11 +1206,28 @@ async function loadLibrary() {
   $$("#libraryList [data-del]").forEach((b) =>
     b.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm("Delete the sanitized copy?\n\nThe original stays attached to this project under Documents, so you can re-sanitize it anytime. To remove the original too, use its Remove button on the Documents tab.")) return;
-      await jfetch(`/api/projects/${state.pid}/documents/` + encodeURIComponent(b.dataset.del) + "?keep_original=true", { method: "DELETE" });
-      toast("Sanitized copy deleted — original kept under Documents.");
-      loadLibrary(); loadStats(); loadIngested();
+      if (!confirm("Delete this sanitized copy?\n\nIf this project holds the original, it is put back under “Ready to process” so you can run it again (with different settings if you like). If the project only has the sanitized copy, it is simply deleted.")) return;
+      const uid = b.dataset.del;
+      await jfetch(`/api/projects/${state.pid}/documents/` + encodeURIComponent(uid) + "?keep_original=true", { method: "DELETE" });
       $("#docDetail").hidden = true;
+      // Re-stage from Sanitizer's raw copy so "Start processing" comes right
+      // back — works even for drag-dropped files with no original disk path.
+      let restaged = false;
+      try {
+        const r = await jfetch(
+          `/api/projects/${state.pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
+        if ((r.staged || []).length) { state.staged.push(...r.staged); restaged = true; }
+      } catch (err) { /* no stored copy; fall back to a plain delete */ }
+      if (restaged) {
+        renderStaged();
+        $("#stagedWrap").hidden = false;
+        toast("Sanitized copy deleted — original moved to “Ready to process”. Adjust settings, then Start processing.", 6000);
+        switchTab("ingest");
+      } else {
+        toast("Sanitized copy deleted. No original is stored in this project, so it can't be processed again here — add the source file again if you need it.", 7000);
+      }
+      loadLibrary(); loadStats(); loadIngested();
     }));
 }
 
@@ -1173,7 +1350,9 @@ window.addEventListener("beforeunload", (e) => {
 (async function init() {
   await loadCatalog();
   await loadConfig();
-  await loadProjects(false);
+  // keep a project the user already picked or created while the app was
+  // still starting up (the detector can take a few seconds to load)
+  await loadProjects(true);
   launchUpdateCheck();   // respects the Settings → updates preference
 })();
 

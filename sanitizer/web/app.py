@@ -630,16 +630,13 @@ def create_app() -> FastAPI:
                         )
                     jobs.add_report(job_id, rep.to_dict())
                     jobs.set_progress(job_id, idx, fname, "Done", 1.0)
+                    # remove the staged copy (whole <staging>/<sid> dir) only
+                    # once the file is safely processed; a failed file stays
+                    # under "Ready to process" so it can be retried
+                    shutil.rmtree(Path(it["path"]).parent, ignore_errors=True)
                 except Exception as e:  # noqa: BLE001
                     jobs.add_error(job_id, fname, str(e))
                     jobs.set_progress(job_id, idx, fname, "Failed", 1.0)
-                finally:
-                    # remove the staged copy (whole <staging>/<sid> dir)
-                    try:
-                        shutil.rmtree(Path(it["path"]).parent,
-                                      ignore_errors=True)
-                    except Exception:  # noqa: BLE001
-                        pass
         finally:
             jobs.finish(job_id)
 
@@ -665,7 +662,8 @@ def create_app() -> FastAPI:
                     "path": Path(st["path"]),
                     "filename": st["filename"],
                     # request overrides win; else the persisted .policy.json
-                    "entities": ri.get("entities") or st.get("entities"),
+                    "entities": (ri["entities"] if ri.get("entities") is not None
+                                 else st.get("entities")),
                     "model": ri.get("model") or st.get("model"),
                     "source_path": st.get("source_path"),
                 })
@@ -690,7 +688,7 @@ def create_app() -> FastAPI:
         """Previously ingested files; entries whose source file vanished from
         its original location are pruned automatically."""
         pipeline, _ = get_pipeline(pid)
-        return {"files": list(reversed(pipeline.ledger_entries()))}
+        return {"files": list(reversed(pipeline.source_entries()))}
 
     # ---- documents / search / unredact (project-scoped) ---------------
     @app.get("/api/projects/{pid}/documents")
@@ -723,6 +721,68 @@ def create_app() -> FastAPI:
         if not ok:
             raise HTTPException(404, "document not found")
         return {"deleted": doc_uid, "kept_original": keep_original}
+
+    @app.post("/api/projects/{pid}/documents/{doc_uid}/restage")
+    def restage_document(pid: str, doc_uid: str):
+        """Re-queue an already-ingested document for processing using the raw
+        copy Sanitizer kept at ingest time. Works for ANY file — including
+        ones added by drag-drop/browse that never had a disk path — so a doc
+        can always be re-sanitized without re-adding it."""
+        pipeline, proj = get_pipeline(pid)
+        raw_doc_dir = pipeline.raw_dir / doc_uid
+        src = None
+        if raw_doc_dir.is_dir():
+            for p in sorted(raw_doc_dir.iterdir()):
+                if p.is_file():
+                    src = p
+                    break
+        if src is None:
+            raise HTTPException(
+                404, "No stored copy of the original — please re-add the file.")
+        sdir = _staging_dir(proj)
+        with slock:
+            sid = uuid.uuid4().hex[:12]
+            sub = sdir / sid
+            sub.mkdir(parents=True, exist_ok=True)
+            dest = sub / src.name
+            shutil.copy2(src, dest)
+            (sub / POLICY_FILE).write_text(
+                json.dumps({"source_path": ""}), encoding="utf-8")
+        return {"staged": [{"stage_id": sid, "filename": src.name,
+                            "size": dest.stat().st_size}]}
+
+    @app.post("/api/projects/{pid}/reprocess")
+    def reprocess_documents(pid: str, payload: dict):
+        """Re-run stored originals with the project's current policy.
+        payload: {"doc_uids": [...]} for specific documents, or
+        {"outdated": true} for every document not known to match the
+        current policy."""
+        pipeline, proj = get_pipeline(pid)
+        mode = proj.policy.get("default_mode") or "reversible"
+        allowed = set(pipeline.reprocess_candidates(only_outdated=False))
+        if payload.get("doc_uids"):
+            uids = [u for u in payload["doc_uids"] if u in allowed]
+        else:
+            uids = pipeline.reprocess_candidates(only_outdated=True)
+        items = []
+        for uid in uids:
+            try:
+                st = restage_document(pid, uid)["staged"][0]
+            except HTTPException:
+                continue
+            entry = _staged_entry(_staging_dir(proj) / st["stage_id"])
+            if entry:
+                items.append({"path": Path(entry["path"]),
+                              "filename": entry["filename"],
+                              "entities": None, "model": None,
+                              "source_path": entry.get("source_path")})
+        if not items:
+            raise HTTPException(400, "nothing to reprocess")
+        job_id = jobs.create([i["filename"] for i in items], pid)
+        threading.Thread(target=_run_job,
+                         args=(job_id, items, mode, pipeline),
+                         daemon=True).start()
+        return {"job_id": job_id, "total": len(items)}
 
     @app.get("/api/projects/{pid}/search")
     def project_search(pid: str, q: str = Query(...),

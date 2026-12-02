@@ -451,3 +451,7 @@ details.advanced[open] > summary::before { content: "▾ "; }
 .presetrow { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; flex-wrap: wrap; }
 .presetsel { min-width: 230px; max-width: 100%; }
 .presetdesc { flex: 1 1 260px; min-width: 200px; }
+
+#policyBanner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: var(--chip-warn); color: var(--warn); font-size: .88rem; }
+#policyBanner[hidden] { display: none; }

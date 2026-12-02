@@ -56,6 +56,7 @@ def build_analyzer(language: str = "en", model: str | None = None):
     model_name = _pick_spacy_model(model)
     if model_name is None:
         return _RegexAnalyzer(language)
+    _tldextract_offline()
 
     provider = NlpEngineProvider(nlp_configuration={
         "nlp_engine_name": "spacy",
@@ -98,6 +99,19 @@ def build_analyzer(language: str = "en", model: str | None = None):
         analyzer.registry.add_recognizer(recognizer)
 
     return _PresidioAnalyzer(analyzer, language, model_name)
+
+
+def _tldextract_offline() -> None:
+    """Presidio's email/URL recognizers use tldextract, which by default
+    downloads the public-suffix list from the internet on first use. This app
+    promises to run fully locally (and must work offline), so pin tldextract
+    to the snapshot bundled with the package."""
+    try:
+        import tldextract
+        import tldextract.tldextract as _tx
+        _tx.TLD_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _pick_spacy_model(preferred: str | None = None) -> str | None:

@@ -86,7 +86,7 @@ DEFAULTS: dict[str, Any] = {
         "max_segment_chars": 100000,
         "spacy_model": None,   # None = auto (lg > md > sm). Set e.g. en_core_web_sm for speed.
         "entities": [
-            "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD",
+            "PERSON", "ORGANIZATION", "ID_NUMBER", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD",
             "CRYPTO", "IBAN_CODE", "IP_ADDRESS", "US_SSN", "US_BANK_NUMBER",
             "US_DRIVER_LICENSE", "US_PASSPORT", "US_ITIN", "LOCATION",
             "US_ZIP", "NRP", "MEDICAL_LICENSE", "URL", "DATE_TIME", "MONEY",

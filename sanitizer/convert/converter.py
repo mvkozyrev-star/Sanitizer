@@ -209,6 +209,15 @@ def _to_markdown(source: Path, ext: str,
             return text, "pdfium", warnings, "utf-8"
         warnings.append("PDF had little extractable text (scanned?); trying MarkItDown/OCR.")
 
+    # Image files carry no text layer: their text comes from OCR only.
+    # (MarkItDown would return EXIF metadata, and the raw-bytes fallback
+    # below would "extract" binary garbage — either would make an unread
+    # scan look like a document that had been checked.)
+    if ext in IMAGE_EXTS:
+        if on_progress:
+            on_progress(1, 1)
+        return "", "", warnings, "utf-8"
+
     # MarkItDown handles docx/pptx/xlsx/html/epub/... (and scanned-PDF fallback).
     try:
         from markitdown import MarkItDown
@@ -224,8 +233,15 @@ def _to_markdown(source: Path, ext: str,
     except Exception as e:  # noqa: BLE001
         warnings.append(f"MarkItDown unavailable/failed: {e}")
 
-    # Last resort: raw bytes decoded loosely.
+    # Last resort: raw bytes decoded loosely — but only if the file actually
+    # IS text. Decoding a binary file (a scan, an unsupported format) yields
+    # garbage that would be indexed as if it were the checked document.
     try:
+        head = source.read_bytes()[:8192]
+        if ext == ".pdf" or b"\x00" in head or (head and sum(
+                b < 9 or 13 < b < 32 for b in head) > 0.05 * len(head)):
+            warnings.append("No text layer could be extracted.")
+            return "", "none", warnings, "utf-8"
         text, enc = _read_text_smart(source)
         return text, "raw", warnings, enc
     except Exception as e:  # noqa: BLE001

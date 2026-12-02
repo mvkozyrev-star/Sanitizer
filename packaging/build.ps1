@@ -20,17 +20,48 @@ param(
     [string]$StoreId = ""
 )
 $ErrorActionPreference = "Stop"
+# A package that goes to other machines (Store or installer) must carry
+# everything: nothing may be left to download after it is installed.
+$Strict = $Msix -or $Inno
 $Root = Split-Path $PSScriptRoot -Parent           # C:\Sanitizer
 $Out  = Join-Path $PSScriptRoot "out"
 $Pkg  = Join-Path $Out "pkg"
 Write-Host "== Sanitizer build ==" -ForegroundColor Cyan
 Write-Host "Root: $Root"
 New-Item -Force -ItemType Directory $Out | Out-Null
+$Keep = Join-Path $Out "userdata-keep"
+function Restore-UserData {
+    if (-not (Test-Path $Keep)) { return }
+    if (-not (Test-Path "$Pkg\app")) { return }   # nothing to restore into yet
+    foreach ($f in Get-ChildItem $Keep) {
+        $dst = Join-Path "$Pkg\app" $f.Name
+        if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+        Move-Item $f.FullName $dst
+    }
+    Remove-Item -Recurse -Force $Keep
+    Write-Host "Kept the existing projects, originals and vault of the test app" -ForegroundColor Green
+}
+# a failed build must not leave the test app without its data
+trap { Restore-UserData; break }
 if (Test-Path $Pkg) {
     # kill anything still running from a previous test of out\pkg (locks .pyds)
     Get-Process | Where-Object { $_.Path -and $_.Path -like "$Pkg*" } |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 700
+    # The test app in out\pkg keeps ITS OWN state under app\ (projects list,
+    # stored originals, the un-redaction vault and its key, settings). Set it
+    # aside so a rebuild never destroys it; it is put back after the build.
+    # It goes back only AFTER packaging, so it can never end up inside an
+    # MSIX or installer. A set-aside copy left by a failed build wins over
+    # whatever a half-built app wrote since.
+    foreach ($item in @("data", "private", "settings.json", "config.yaml")) {
+        $src = Join-Path "$Pkg\app" $item
+        $dst = Join-Path $Keep $item
+        if ((Test-Path $src) -and -not (Test-Path $dst)) {
+            New-Item -Force -ItemType Directory $Keep | Out-Null
+            Move-Item $src $dst
+        }
+    }
     Remove-Item -Recurse -Force $Pkg
 }
 New-Item -Force -ItemType Directory $Pkg, "$Pkg\app", "$Pkg\python", "$Pkg\Assets" | Out-Null
@@ -51,6 +82,36 @@ Expand-Archive $EmbedZip -DestinationPath "$Pkg\python" -Force
 $Pth = Get-ChildItem "$Pkg\python\python*._pth" | Select-Object -First 1
 @("python$(($PyVer -split '\.')[0..1] -join '').zip", ".", "Lib", "Lib\site-packages", "import site") |
     Set-Content $Pth.FullName
+
+# Visual C++ runtime, app-local. onnxruntime, OpenCV and other native parts
+# need msvcp140*.dll / vcruntime140*.dll; a clean Windows may not have the
+# VC++ Redistributable, and the app must not ask for a download later.
+$VcNames = @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+             "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+             "concrt140.dll", "vcomp140.dll")
+$VcMissing = @()
+foreach ($n in $VcNames) {
+    $src = Join-Path "$env:WINDIR\System32" $n
+    if (Test-Path $src) { Copy-Item $src "$Pkg\python" -Force }
+    elseif (-not (Test-Path (Join-Path "$Pkg\python" $n))) { $VcMissing += $n }
+}
+$VcNeeded = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") | Where-Object { $VcMissing -contains $_ }
+if ($VcNeeded) {
+    $msg = "Visual C++ runtime files not found on this PC: $($VcNeeded -join ', '). Install the Microsoft Visual C++ Redistributable (x64) and build again."
+    if ($Strict) { throw $msg } else { Write-Host "WARNING: $msg" -ForegroundColor Yellow }
+} else { Write-Host "Bundled Visual C++ runtime" }
+
+# make sure the venv really holds everything the app loads (some parts, like
+# semantic search, are imported lazily and were easy to miss)
+Write-Host "Checking / installing Python dependencies in the venv"
+& $VenvPy -m pip install --quiet --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
+if ($LASTEXITCODE -ne 0) { throw "pip install -r requirements.txt failed - see the messages above" }
+& $VenvPy -c "import spacy.util,sys;sys.exit(0 if spacy.util.is_package('en_core_web_lg') else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Downloading spaCy model en_core_web_lg"
+    & $VenvPy -m spacy download en_core_web_lg
+    if ($LASTEXITCODE -ne 0) { throw "could not download the spaCy model en_core_web_lg" }
+}
 
 # site-packages: copy from the venv, minus what must not ship
 Write-Host "Copying site-packages (this is the slow step)"
@@ -167,6 +228,8 @@ $Tess = Join-Path $Root "tesseract"
 if (Test-Path (Join-Path $Tess "tesseract.exe")) {
     Copy-Item $Tess "$Pkg\app\tesseract" -Recurse -Force
     Write-Host "Bundled Tesseract engine"
+} elseif ($Strict) {
+    throw "Tesseract engine not found at $Tess - the package must include it (tesseract.exe, its DLLs and tessdata\eng.traineddata)."
 } else {
     Write-Host "WARNING: Tesseract engine not found at $Tess - OCR will fall back to RapidOCR until it's added" -ForegroundColor Yellow
 }
@@ -174,13 +237,53 @@ if (Test-Path (Join-Path $Tess "tesseract.exe")) {
 # bundle the semantic-search embedding model (~35 MB) so search-by-meaning
 # works offline out of the box; skipped with a warning if not downloaded yet
 $Bge = Join-Path $Root "models\bge-small-en-v1.5"
-if (Test-Path (Join-Path $Bge "model_quantized.onnx")) {
+$BgeFiles = @{
+    "model_quantized.onnx" = "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx"
+    "tokenizer.json"       = "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/tokenizer.json"
+}
+# fetch it once into <root>\models if it is not there yet (same files and
+# URLs the app itself downloads on first use - see sanitizer\semantic.py)
+foreach ($name in $BgeFiles.Keys) {
+    $dst = Join-Path $Bge $name
+    if (-not (Test-Path $dst)) {
+        try {
+            New-Item -Force -ItemType Directory $Bge | Out-Null
+            Write-Host "Downloading semantic model file $name"
+            $tmp = "$dst.part"
+            Invoke-WebRequest $BgeFiles[$name] -OutFile $tmp
+            Move-Item $tmp $dst -Force
+        } catch {
+            Write-Host "Could not download ${name}: $_" -ForegroundColor Yellow
+        }
+    }
+}
+$BgeOk = (Test-Path (Join-Path $Bge "model_quantized.onnx")) -and
+         (Test-Path (Join-Path $Bge "tokenizer.json")) -and
+         ((Get-Item (Join-Path $Bge "model_quantized.onnx")).Length -gt 10MB)
+if ($BgeOk) {
     New-Item -Force -ItemType Directory "$Pkg\app\models" | Out-Null
     Copy-Item $Bge "$Pkg\app\models\bge-small-en-v1.5" -Recurse -Force
     Write-Host "Bundled semantic model"
+} elseif ($Strict) {
+    # a Store package or installer must work offline out of the box
+    throw "Semantic model missing at $Bge and could not be downloaded - the package must include it. Check the internet connection and run the build again."
 } else {
     Write-Host "WARNING: semantic model not found at $Bge - package will download it on first use" -ForegroundColor Yellow
 }
+
+# self-test: load every runtime component with the BUNDLED interpreter, so a
+# package that is missing something fails here instead of on the user's PC
+Write-Host "Running package self-test"
+$env:SANITIZER_HOME = Join-Path $Out "selftest-home"
+& "$Pkg\python\python.exe" (Join-Path $PSScriptRoot "selftest.py") "$Pkg\app" $(if ($Strict) { "--strict" })
+$SelfTest = $LASTEXITCODE
+Remove-Item Env:\SANITIZER_HOME
+foreach ($junk in @("$Pkg\app\data", "$Pkg\app\private", "$Out\selftest-home")) {
+    if (Test-Path $junk) { Remove-Item -Recurse -Force $junk }
+}
+
+Get-ChildItem "$Pkg" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+if ($SelfTest -ne 0) { throw "Package self-test failed - the package is incomplete (see [MISSING] lines above)" }
 
 # ---------------------------------------------------------------- 3. assets
 foreach ($a in @("StoreLogo.png", "Square150x150Logo.png", "Square44x44Logo.png")) {
@@ -257,4 +360,5 @@ if ($Inno) {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed (exit $LASTEXITCODE)" }
     Write-Host "Installer at packaging\out\SanitizerSetup.exe" -ForegroundColor Green
 }
+Restore-UserData
 Write-Host "Done." -ForegroundColor Cyan

@@ -104,6 +104,92 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # trailing sentence period ("27127.") is still a ZIP; a trailing ".digit"
     # or "-digit" means it's part of a larger number.
     CustomPattern("US_ZIP", r"(?<![\d\-.])\d{5}(?![\d\-])(?!\.\d)", 0.4),
+    # --- Long bare numbers / identifiers -----------------------------------
+    # Account, licence, policy, case and member numbers rarely carry a shape
+    # a specific recognizer knows. Any run of 8+ digits (optionally grouped
+    # with spaces/hyphens) that no better recognizer claimed is treated as an
+    # identifier. Engineering drawing/part numbers are spared by the preserve
+    # filter when that option is on.
+    CustomPattern(
+        "ID_NUMBER",
+        # 8+ digits in a row; or hyphen-grouped digits totalling 8+; or
+        # card-style groups of four. Plain space-separated number rows
+        # (table columns, chart axes) are deliberately NOT matched.
+        r"(?<![\w.\-/])(?:\d{8,}"
+        r"|(?=(?:-?\d){8})\d{2,}(?:-\d{2,}){1,5}"
+        r"|\d{4}(?: \d{4}){1,4})(?![\w\-/]|\.\d)",
+        0.36,   # just above the threshold: any specific recognizer outranks it
+    ),
+    # long hex strings: document hashes, e-signature envelope ids, GUIDs
+    CustomPattern(
+        "ID_NUMBER",
+        r"(?i)(?<![\w\-])(?=[0-9a-f\-]*\d)(?:[0-9a-f]{24,}"
+        r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![\w\-])",
+        0.6,
+    ),
+    # --- Dates written with spaced separators ("05 / 22 / 2026") ------------
+    # e-signature stamps print dates this way and NER does not read them.
+    CustomPattern(
+        "DATE_TIME",
+        r"(?<![\d/])\d{1,2}\s{1,2}[/\-.]\s{1,2}\d{1,2}\s{1,2}[/\-.]\s{1,2}\d{2,4}(?![\d/])",
+        0.6,
+    ),
+    # --- Company names with a legal suffix ----------------------------------
+    # NER misses a company standing alone on a line (letterhead, signature
+    # block). The suffix is an unambiguous marker.
+    CustomPattern(
+        "ORGANIZATION",
+        # (?-i:…) — Presidio compiles patterns case-insensitively, which
+        # would turn "including but not limited" into a company name.
+        r"(?-i:\b(?:[A-Z][A-Za-z0-9&'’\-]*[ \t]+){1,5}"
+        r"(?:LLC|L\.L\.C\.|LLP|L\.L\.P\.|PLLC|Inc\.?|Incorporated|Corp\.?|"
+        r"Corporation|Ltd\.?|Limited|GmbH|PLC|N\.A\.|LP)"
+        r"(?![A-Za-z]))",
+        0.7,
+    ),
+    # letter-prefixed IDs: A12345678, AB-1234567
+    CustomPattern(
+        "ID_NUMBER",
+        r"(?-i:(?<![\w\-])[A-Z]{1,3}[\- ]?\d{7,}(?![\w\-]))",
+        0.36,
+    ),
+    # --- GPS coordinates -----------------------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"(?<![\w.])-?\d{1,3}\.\d{3,8}\s*°?\s*[NS]?\s*,\s*-?\d{1,3}\.\d{3,8}\s*°?\s*[EW]?(?![\w.])",
+        0.6,
+    ),
+    # --- Suite / apartment / unit lines -------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"\b(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Bldg\.?|Building|Floor|Fl\.?|Room|Rm\.?|PMB|Box)"
+        r"[ \t]*#?[ \t]*\d{1,5}[A-Z]?\b",
+        0.5,
+    ),
+    # --- two-letter state before a ZIP code ("Atlanta, GA 30301") ------------
+    CustomPattern(
+        "LOCATION",
+        r"(?-i:\b(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|"
+        r"N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY]|PR))"
+        r"(?=,?[ \t]+\d{5}(?:-\d{4})?(?!\d))",
+        0.5,
+    ),
+    # --- PO boxes ------------------------------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"(?i)\bP\.?\s?O\.?\s?Box\s+\d{1,7}\b",
+        0.7,
+    ),
+    # --- ALL-CAPS street addresses (drawing title blocks) --------------------
+    # Long street words and unambiguous abbreviations only: on drawings ST,
+    # CT, DR, PL and WAY are equipment abbreviations, not streets.
+    CustomPattern(
+        "LOCATION",
+        r"(?-i:\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][A-Z0-9.'-]*[ \t]+){1,4}"
+        r"(?:STREET|AVENUE|AVE|BOULEVARD|BLVD|ROAD|RD|LANE|LN|DRIVE|COURT|"
+        r"PLACE|CIRCLE|TERRACE|HIGHWAY|HWY|PARKWAY|PKWY)\b\.?)",
+        0.6,
+    ),
     # --- Street addresses ---------------------------------------------------
     # Tagged LOCATION so it tokenizes with the rest of the address and is on
     # by default. Catches "280 Alexander Preston Ln" as ONE span — the leading
@@ -112,11 +198,11 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # + a known suffix keeps it from eating ordinary "<number> <Words>" text.
     CustomPattern(
         "LOCATION",
-        r"\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z][A-Za-z0-9.'-]*\s+){1,5}"
+        r"(?-i:\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z][A-Za-z0-9.'-]*\s+){1,5}"
         r"(?:Street|St|Avenue|Ave|Av|Boulevard|Blvd|Road|Rd|Lane|Ln|Drive|Dr|"
         r"Court|Ct|Place|Pl|Way|Circle|Cir|Terrace|Ter|Highway|Hwy|Parkway|Pkwy|"
         r"Trail|Trl|Loop|Pike|Row|Square|Sq)\.?"
-        r"(?:\s+(?:Suite|Ste|Apt|Unit|#)\s*\w+)?\b",
+        r"(?:\s+(?:Suite|Ste|Apt|Unit|#)\s*\w+)?\b)",
         0.6,
     ),
 ]
@@ -147,6 +233,28 @@ ORG_BOILERPLATE: frozenset[str] = frozenset({
     "department", "board", "committee", "fair labor standards act", "flsa",
     "fmla", "eeoc", "ada", "hipaa", "pto", "w2", "1099", "irs", "ssa",
     "llc", "inc", "corp", "ltd", "co", "lp", "llp", "pllc", "plc",
+    # form-field acronyms/labels NER mislabels as companies on HR/legal scans
+    "ssn", "dob", "dl", "dln", "ssn trace", "fcra", "mvr", "dmv", "ein",
+    "vin", "ofac", "poe", "aka", "dba", "eeo", "nc", "id",
+    # defined terms / ordinary nouns of contracts that NER capitalisation
+    # fools into PERSON or ORGANIZATION
+    "services", "service", "work", "project", "projects", "products",
+    "deliverables", "statement of work", "statements of work", "clients",
+    "consultants", "employees", "contractors", "customers", "vendors",
+    "addendums", "addenda", "agreements", "exhibits", "schedules",
+    "company or client", "client or company", "effective", "term",
+    "termination", "confidentiality", "fees", "expenses", "property",
+    "intellectual property", "work product", "representative",
+    "representatives", "affiliate", "affiliates", "subsidiary",
+    "subsidiaries", "successor", "successors", "assigns", "law", "court",
+    "courts", "manager", "management", "human resources", "payroll",
+    "usually", "including", "limited",
+    "owner", "owners", "engineer", "engineers", "contractor", "contractors",
+    "bidder", "bidders", "subcontractor", "subcontractors", "manufacturer",
+    "supplier", "architect", "inspector",
+    "consumer", "consumers", "compliance", "banks", "bank", "birth", "fair",
+    "records", "no records", "no records found", "social security",
+    "date of birth", "report", "confirmation",
 })
 
 
@@ -160,7 +268,17 @@ def _normalize_org(span_text: str) -> str:
 
 
 def is_org_boilerplate(span_text: str) -> bool:
-    return _normalize_org(span_text) in ORG_BOILERPLATE
+    s = _normalize_org(span_text)
+    if not s:
+        return True
+    if s in ORG_BOILERPLATE:
+        return True
+    # Named statutes/regulations are laws, not organizations — NER tags things
+    # like "Fair Credit Reporting Act" or "Americans with Disabilities Act" as
+    # companies on legalese forms. Drop any span that ends in "act"/"regulation".
+    if s.endswith(" act") or s.endswith(" regulation") or s == "act":
+        return True
+    return False
 
 
 # Fallback-only regexes for structured PII (Presidio has its own, better,
@@ -201,7 +319,7 @@ def compiled(patterns: list[CustomPattern]) -> list[tuple[CustomPattern, re.Patt
 PRESERVE_ENGINEERING_PATTERNS: list[str] = [
     # standards references: ASTM A529, ANSI B16.1, NFPA 70, ANSI/AWWA C550...
     r"(?:ASTM|ANSI|AWWA|NEMA|NFPA|IEEE|ASME|AISC|ACI|ISO|IEC|UL|CSA|OSHA|"
-    r"ASHRAE|AASHTO|SSPC|API|AGMA|HI|ANS)(?:/[A-Z]+)?[\s\-]?[A-Z]?\d[\w\.\-/]*",
+    r"ASHRAE|AASHTO|SSPC|API|AGMA|HI|ANS)(?:/[A-Z]+)?(?:\s+[A-Z]{1,5})?[\s\-]?[A-Z]?\d[\w\.\-/]*",
     # bare standards-body names (NER tags these ORGANIZATION when the
     # organization checkbox is on; they are never sensitive)
     r"(?:ASTM|ANSI|AWWA|NEMA|NFPA|IEEE|ASME|AISC|ACI|ISO|IEC|UL|CSA|OSHA|"
@@ -240,6 +358,7 @@ ENTITY_CATALOG: list[dict] = [
     {"key": "US_PASSPORT",       "label": "US passport numbers",         "group": "Identity"},
     {"key": "US_DRIVER_LICENSE", "label": "US driver's licenses",        "group": "Identity"},
     {"key": "MEDICAL_LICENSE",   "label": "Medical license numbers",     "group": "Identity"},
+    {"key": "ID_NUMBER",         "label": "Other ID / account numbers — employee, member, policy, case and any long number", "group": "Identity"},
     {"key": "EMAIL_ADDRESS",     "label": "Email addresses",             "group": "Contact"},
     {"key": "PHONE_NUMBER",      "label": "Phone numbers",               "group": "Contact"},
     {"key": "LOCATION",          "label": "Locations / addresses",       "group": "Contact"},

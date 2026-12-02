@@ -11,3 +11,6 @@ vault.db
 packaging/out/
 
 Claude outputs/
+
+# app-private runtime state (originals, vaults, caches)
+private/

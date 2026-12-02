@@ -36,6 +36,64 @@ def _slug(name: str) -> str:
     return s or "project"
 
 
+def workspace_root(path: Path) -> Path:
+    """The folder a project should use for a path the user picked.
+
+    A workspace is <root>\\index.db + <root>\\sanitized\\<doc>\\. People
+    naturally pick the inner "sanitized" folder of an existing workspace;
+    using it as-is would create an empty sanitized\\sanitized. Step up to
+    the real root in that case so the existing files are found."""
+    try:
+        if path.name.lower() != "sanitized" or not path.is_dir():
+            return path
+        parent = path.parent
+        if (parent / "index.db").exists() or (parent / "MANIFEST.md").exists():
+            return parent
+        has_docs = any((d / "meta.json").exists()
+                       for d in path.iterdir() if d.is_dir())
+        if has_docs and not (path / "sanitized").exists():
+            return parent
+    except OSError:
+        pass
+    return path
+
+
+def clean_stray(root: Path) -> None:
+    """Remove workspace files this app once wrote INSIDE <root>\\sanitized by
+    mistake (a project that was pointed at the inner folder): an empty nested
+    "sanitized", a tiny index, CONNECT.md / MANIFEST.md. Never touches
+    document folders."""
+    inner = root / "sanitized"
+    try:
+        if not inner.is_dir():
+            return
+        nested = inner / "sanitized"
+        if nested.is_dir() and not any(nested.iterdir()):
+            nested.rmdir()
+        idx = inner / "index.db"
+        if idx.is_file() and idx.stat().st_size <= 65536:
+            import sqlite3
+            empty = False
+            try:
+                con = sqlite3.connect(str(idx))
+                try:
+                    empty = con.execute(
+                        "SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+                finally:
+                    con.close()
+            except Exception:  # noqa: BLE001
+                empty = False
+            if empty:
+                for ext in ("", "-wal", "-shm"):
+                    Path(str(idx) + ext).unlink(missing_ok=True)
+        for name in ("CONNECT.md", "MANIFEST.md"):
+            f = inner / name
+            if f.is_file() and (root / name).exists():
+                f.unlink()
+    except OSError:
+        pass
+
+
 @dataclass
 class Project:
     id: str
@@ -89,6 +147,9 @@ class Project:
         return asdict(self)
 
 
+POLICY_VERSION = 3
+
+
 def default_policy(cfg: Config) -> dict:
     rc = cfg.redaction
     return {
@@ -112,6 +173,9 @@ def default_policy(cfg: Config) -> dict:
         # case-insensitively on word boundaries, so "ACME" in prose is caught
         # but the tag ACME_BLOWER_POS_ALT is left intact.
         "custom_terms": [],
+        # bumped when new protections are added, so existing projects pick
+        # them up once (see ProjectStore._upgrade_policy)
+        "policy_version": POLICY_VERSION,
         # words/phrases that are NEVER redacted (vendor names, product lines
         # the detector mistakes for people/places). Same matching rules.
         # If a term appears in both lists, always-redact wins.
@@ -161,6 +225,21 @@ class ProjectStore:
         base = default_policy(self.cfg)
         changed = False
         for p in self._projects.values():
+            # v2 added the generic ID-number recognizer. Existing projects
+            # get it switched on once; anything the user unticks afterwards
+            # stays unticked.
+            if int(p.policy.get("policy_version") or 1) < POLICY_VERSION:
+                ents = list(p.policy.get("entities") or [])
+                have = int(p.policy.get("policy_version") or 1)
+                if ents and have < 2 and "ID_NUMBER" not in ents:
+                    ents.append("ID_NUMBER")
+                # v3: web addresses carry company names ("acme.example.com")
+                if (ents and "URL" not in ents
+                        and ("ORGANIZATION" in ents or "PERSON" in ents)):
+                    ents.append("URL")
+                p.policy["entities"] = ents
+                p.policy["policy_version"] = POLICY_VERSION
+                changed = True
             for k, v in base.items():
                 if k not in p.policy:
                     p.policy[k] = v
@@ -168,6 +247,24 @@ class ProjectStore:
             if not p.private_dir:
                 p.private_dir = str(PRIVATE_HOME / p.id)
                 changed = True
+            # repair a project that was pointed at the inner "sanitized"
+            # folder of an existing workspace
+            fixed = workspace_root(Path(p.data_dir))
+            if str(fixed) != str(Path(p.data_dir)):
+                stray = Path(p.data_dir)
+                p.data_dir = str(fixed)
+                changed = True
+                for junk in (stray / "sanitized", stray / "index.db",
+                             stray / "MANIFEST.md", stray / "CONNECT.md"):
+                    try:        # leftovers this app created by mistake
+                        if junk.is_dir() and not any(junk.iterdir()):
+                            junk.rmdir()
+                        elif junk.is_file() and junk.name == "index.db" \
+                                and junk.stat().st_size <= 65536:
+                            for ext in ("", "-wal", "-shm"):
+                                Path(str(junk) + ext).unlink(missing_ok=True)
+                    except OSError:
+                        pass
             self._migrate_private(p)
         if changed:
             self._save()
@@ -241,6 +338,23 @@ class ProjectStore:
             if not root.is_absolute():
                 raise ValueError("Project location must be an absolute path "
                                  "(e.g. C:\\AIWork\\MyProject)")
+            root = workspace_root(root)
+            with self._lock:
+                for other in self._projects.values():
+                    try:
+                        mine = root.resolve()
+                        theirs = Path(other.data_dir).resolve()
+                        same = mine == theirs
+                        # at or below the other project's "sanitized" folder
+                        inside = (theirs / "sanitized") in (mine, *mine.parents)
+                    except OSError:
+                        same = inside = False
+                    if same or inside:
+                        raise ValueError(
+                            f'This folder already belongs to the project '
+                            f'"{other.name}". Select that project instead of '
+                            f'creating a new one.')
+            clean_stray(root)
         else:
             root = self.cfg.data_dir / "projects" / _slug(name)
         pol = default_policy(self.cfg)
@@ -249,6 +363,7 @@ class ProjectStore:
         p = Project(
             id=pid, name=name, data_dir=str(root), policy=pol,
             created_at=datetime.now(timezone.utc).isoformat(),
+            private_dir=str(PRIVATE_HOME / pid),
         )
         p.ensure_dirs()
         with self._lock:

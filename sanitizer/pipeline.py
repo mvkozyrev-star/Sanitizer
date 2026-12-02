@@ -60,6 +60,11 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+class UnreadableDocument(RuntimeError):
+    """The document's content could not be read, so it cannot be vouched for
+    as sanitized. Ingest stops instead of indexing an unchecked document."""
+
+
 @dataclass
 class IngestReport:
     doc_uid: str
@@ -104,6 +109,28 @@ class IngestReport:
         }
 
 
+_FP_KEYS = ("custom_terms", "ignore_terms", "preserve_engineering",
+            "ocr_images", "redact_images", "anonymize_filenames")
+
+
+def policy_fingerprint(policy: dict, mode: str | None = None,
+                       full: bool = True) -> str:
+    """Short hash of the settings that decide what a sanitized copy looks
+    like. With full=False the entity list and model are left out — used for
+    files processed with their own per-file choice of those two."""
+    import hashlib
+    pol = policy or {}
+    data = {k: (sorted(pol.get(k) or []) if k.endswith("_terms")
+                else pol.get(k)) for k in _FP_KEYS}
+    data["preserve_engineering"] = pol.get("preserve_engineering", True)
+    data["mode"] = mode or pol.get("default_mode", "reversible")
+    if full:
+        data["entities"] = sorted(pol.get("entities") or [])
+        data["model"] = pol.get("spacy_model") or "auto"
+    blob = json.dumps(data, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
 class Pipeline:
     """One Pipeline per project. If no project is given, paths and policy come
     from the global config (the "default" project uses exactly those paths, so
@@ -141,8 +168,12 @@ class Pipeline:
                 "redact_images": bool(rc.get("redact_images", False)),
             }
 
-        self._index = Index(self.index_db_path)
+        self._index = self._open_index()
         self._vault: Vault | None = None
+        try:
+            self.sync_with_disk()
+        except Exception:  # noqa: BLE001 - never block startup on this
+            pass
 
     def _resolve_model(self, model: str | None = None) -> str | None:
         """Per-file override > project policy > global config > auto."""
@@ -158,6 +189,15 @@ class Pipeline:
     @property
     def analyzer_engine(self) -> str:
         return getattr(self._get_analyzer(), "engine_name", "unknown")
+
+    def reprocess_candidates(self, only_outdated: bool = True) -> list[str]:
+        """Documents that can be re-run from the stored original; by default
+        only those whose sanitized copy is not known to match the current
+        project policy."""
+        return [e["doc_uid"] for e in self.source_entries()
+                if e.get("can_reprocess") and e.get("doc_uid")
+                and (not only_outdated or e.get("outdated") is not False
+                     or not e.get("has_sanitized"))]
 
     def set_policy(self, policy: dict) -> None:
         self.policy = dict(policy)
@@ -187,6 +227,9 @@ class Pipeline:
         mode = mode or pol.get("default_mode", "reversible")
         if mode not in ("reversible", "destructive"):
             raise ValueError(f"Unknown redaction mode: {mode}")
+        custom = bool(model) or (
+            entities is not None
+            and set(entities) != set(pol.get("entities", [])))
         entities = list(entities) if entities is not None \
             else list(pol.get("entities", []))
         do_ocr = pol.get("ocr_images", True) if ocr is None else bool(ocr)
@@ -211,8 +254,20 @@ class Pipeline:
             base = f"doc-{sha[:12]}"
             doc_uid = base
         else:
-            base = _slug(source.stem)
+            # File names routinely carry the very data being protected
+            # ("Offer Letter - Jane Roe.pdf", "Claim 4455667788.pdf"), and
+            # the name becomes a folder and file name inside the AI-visible
+            # workspace — so it goes through the same detector first.
+            base = _slug(self._safe_stem(source.stem, analyzer, entities,
+                                         threshold, pol))
             doc_uid = f"{base}-{sha[:8]}"
+
+        # The same file processed earlier under a different id (the naming
+        # rule or the anonymize option changed): replace it, don't duplicate.
+        for old in self._ledger_load():
+            if old.get("sha256") == sha and old.get("doc_uid") not in (
+                    None, doc_uid):
+                self.delete_document(old["doc_uid"])
 
         raw_doc_dir = self.raw_dir / doc_uid
         raw_img_dir = raw_doc_dir / "images"
@@ -300,22 +355,32 @@ class Pipeline:
                                     + ocr_block)
         emit("Drawing text read" if ocr_images_read else "OCR step done", 0.40)
 
-        # Guard: a scanned PDF that yields no readable text must never pass
-        # silently as "0 PII" — that reads as a clean result when in fact the
-        # whole document was lost. Warn loudly and name the likely cause.
+        # Guard (fail closed): a document whose text could not be read must
+        # never be published as a clean "0 PII" result — nothing in it was
+        # actually checked. Stop this file with an explicit error instead of
+        # writing an empty "sanitized" artifact into the AI-visible workspace.
         from .convert.converter import _strip_page_markers
-        if len(_strip_page_markers(markdown)) < 64:
+        if len(_strip_page_markers(markdown)) < 16:
+            self._discard_outputs(doc_uid)
             if imgs and not do_ocr:
-                warnings.append(
-                    "No readable text was extracted and OCR is DISABLED for "
-                    f"this project, but {len(imgs)} page/image(s) were found — "
-                    "this looks like a scanned document. Enable OCR in Settings "
-                    "and re-sanitize, or its contents will NOT be protected.")
-            elif not markdown.strip():
-                warnings.append(
-                    "No text could be extracted from this document — it may be "
-                    "a scan with no text layer, or empty/corrupt. Nothing was "
-                    "indexed; verify the source before trusting a '0 PII' result.")
+                raise UnreadableDocument(
+                    f"No readable text, and OCR is turned off for this "
+                    f"project ({len(imgs)} page/image(s) found — this looks "
+                    f"like a scan). Turn on OCR in the policy and process it "
+                    f"again. Nothing was added to the workspace.")
+            if imgs:
+                raise UnreadableDocument(
+                    f"No readable text could be extracted from "
+                    f"{len(imgs)} page/image(s)"
+                    + ("" if ocr_engine else
+                       " because no OCR engine is available (install "
+                       "Tesseract)")
+                    + ". The document was NOT sanitized and nothing was "
+                      "added to the workspace.")
+            raise UnreadableDocument(
+                "No text could be extracted from this document (empty, "
+                "corrupt, or an unsupported format). Nothing was added to "
+                "the workspace.")
 
         # 3) redact text  (0.40 -> 0.85)
         vault = self._get_vault() if mode == "reversible" else None
@@ -325,11 +390,24 @@ class Pipeline:
                 emit(f"Removing sensitive data — segment {done}/{total}",
                      0.40 + 0.45 * (done / total))
 
+        # Project memory: values already caught in this project's other
+        # documents are removed here too, even where the detector alone
+        # would miss them (a company named without its "LLC", a name in a
+        # signature block). Reversible mode only — destructive mode keeps
+        # no record of originals by design.
+        known = []
+        if vault is not None and pol.get("project_memory", True):
+            try:
+                known = vault.known_values()
+            except Exception:  # noqa: BLE001
+                known = []
+
         red = redact_text(
             markdown, analyzer,
             entities=entities, score_threshold=threshold,
             mode=mode, destructive_marker=marker, vault=vault,
             max_segment_chars=int(rc.get("max_segment_chars", 100000)),
+            known_values=known,
             on_progress=_seg_cb,
             preserve_engineering=bool(pol.get("preserve_engineering", True)),
             custom_terms=pol.get("custom_terms") or [],
@@ -357,7 +435,8 @@ class Pipeline:
                 for i, img in enumerate(imgs):
                     emit(f"Scrubbing images — {i + 1}/{n_img}",
                          0.85 + 0.10 * (i / max(1, n_img)))
-                    dst = san_img_dir / (Path(img).stem + ".png")
+                    # numbered, never the source-derived image file name
+                    dst = san_img_dir / f"image-{i + 1:04d}.png"
                     res = redact_image(img, dst, entities=entities,
                                        score_threshold=threshold)
                     rel = res.output_path.relative_to(self.data_root).as_posix()
@@ -477,6 +556,10 @@ class Pipeline:
                 "sha256": sha,
                 "ingested_at": __import__("datetime").datetime.now()
                 .strftime("%Y-%m-%d %H:%M"),
+                # what this copy was sanitized with, so a later policy
+                # change can be noticed and a re-run offered
+                "policy_fp": policy_fingerprint(pol, mode, not custom),
+                "custom": custom,
             })
         except Exception:  # noqa: BLE001
             pass
@@ -496,6 +579,38 @@ class Pipeline:
         )
 
     # ------------------------------------------------------------------
+    def _safe_stem(self, stem: str, analyzer, entities, threshold,
+                   pol) -> str:
+        """The file name with anything the policy would redact removed."""
+        text = re.sub(r"[_\-=+.]+", " ", stem).strip()
+        if not text:
+            return "doc"
+        try:
+            red = redact_text(
+                text, analyzer, entities=entities, score_threshold=threshold,
+                mode="destructive", destructive_marker="X", vault=None,
+                preserve_engineering=False,
+                custom_terms=pol.get("custom_terms") or [],
+                ignore_terms=pol.get("ignore_terms") or [])
+            cleaned = re.sub(r"\[X:[A-Z_]+\]", " ", red.text)
+            # ids glued to a word ("ESDocID161344633") have no boundary for
+            # the detector to anchor on — drop any long digit run outright
+            cleaned = re.sub(r"\d{6,}", " ", cleaned)
+        except Exception:  # noqa: BLE001 - never leak the name on failure
+            return "doc"
+        return cleaned.strip() or "doc"
+
+    def _discard_outputs(self, doc_uid: str) -> None:
+        """Remove the AI-visible folder of a document that failed ingest (the
+        private raw copy is kept so it can be re-processed)."""
+        d = self.sanitized_dir / doc_uid
+        try:
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+            self._index.delete_document(doc_uid)
+        except Exception:  # noqa: BLE001
+            pass
+
     def search(self, query: str, limit: int = 10):
         return self._index.search(query, limit)
 
@@ -523,6 +638,111 @@ class Pipeline:
 
     def list_documents(self):
         return self._index.list_documents()
+
+    def _open_index(self) -> Index:
+        """Open the search index; a file that is not a usable database (a
+        damaged index in a folder that was added as a project) is set aside
+        and rebuilt from the sanitized files instead of breaking the project."""
+        import sqlite3
+        try:
+            idx = Index(self.index_db_path)
+            idx.stats()
+            return idx
+        except sqlite3.DatabaseError:
+            stamp = __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S")
+            for ext in ("", "-wal", "-shm"):
+                f = Path(str(self.index_db_path) + ext)
+                try:
+                    if f.exists():
+                        f.replace(f.with_name(f"{f.name}.damaged-{stamp}"))
+                except OSError:
+                    pass
+            return Index(self.index_db_path)
+
+    def sync_with_disk(self) -> tuple[int, int]:
+        """Make the index agree with the sanitized folder: forget documents
+        whose files are gone, list documents that are on disk but unknown.
+        Returns (forgotten, added)."""
+        forgotten = 0
+        if self.sanitized_dir.is_dir():
+            for d in self._index.list_documents():
+                rel = d.get("sanitized_md_path") or ""
+                if rel and not (self.data_root / rel).exists() \
+                        and not (self.sanitized_dir / d["doc_uid"]).is_dir():
+                    self._index.delete_document(d["doc_uid"])
+                    forgotten += 1
+        added = self.adopt_existing()
+        if forgotten and not added:
+            try:
+                self.write_manifest()
+            except Exception:  # noqa: BLE001
+                pass
+        return forgotten, added
+
+    def adopt_existing(self) -> int:
+        """List sanitized documents that are on disk but not in the index.
+
+        Happens when an existing workspace folder is added as a project and
+        its index.db is missing, empty or from elsewhere. Only already
+        SANITIZED text is read (sanitized/<doc>/*.md); nothing is re-processed.
+        Returns the number of documents added."""
+        if not self.sanitized_dir.is_dir():
+            return 0
+        known = {d["doc_uid"] for d in self._index.list_documents()}
+        added = 0
+        for d in sorted(self.sanitized_dir.iterdir()):
+            mp = d / "meta.json"
+            if not d.is_dir() or d.name in known or not mp.exists():
+                continue
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                meta = {}
+            mds = sorted(d.glob("*.md"))
+            if not mds:
+                continue
+            md_path = mds[0]
+            text = md_path.read_text(encoding="utf-8", errors="replace")
+            mode, counts = meta.get("mode") or "", {}
+            head = re.match(
+                r"<!-- Sanitized by Sanitizer \|[^>]*?mode: (\w+)"
+                r"[^>]*?redactions: \d+(?: \(([^)]*)\))?", text)
+            if head:
+                mode = mode or head.group(1)
+                for part in (head.group(2) or "").split(","):
+                    k, _, v = part.strip().partition(":")
+                    if k and v.strip().isdigit():
+                        counts[k] = int(v)
+            chunks = chunk_markdown(
+                text,
+                int(self.cfg.index.get("chunk_chars", 1200)),
+                int(self.cfg.index.get("chunk_overlap", 150)),
+            )
+            self._index.upsert_document(
+                doc_uid=d.name,
+                source_name=md_path.name,
+                source_ext="",
+                title=next((ln.lstrip("# ").strip()[:120]
+                            for ln in text.splitlines()
+                            if ln.strip() and not ln.lstrip().startswith(
+                                ("<!--", "====="))), md_path.stem),
+                redaction_mode=mode or "reversible",
+                sanitized_md_path=md_path.relative_to(self.data_root).as_posix(),
+                source_sha256=str(meta.get("source_sha256") or ""),
+                char_count=len(text),
+                entity_counts=counts,
+                warnings=["Added from an existing folder: the original file "
+                          "and its un-redaction vault are not in this project."],
+                chunks=chunks,
+                images=[],
+            )
+            added += 1
+        if added:
+            try:
+                self.write_manifest()
+            except Exception:  # noqa: BLE001
+                pass
+        return added
 
     def get_document(self, doc_uid: str, include_content: bool = True):
         return self._index.get_document(doc_uid, include_content)
@@ -616,6 +836,42 @@ class Pipeline:
         if changed:
             self._ledger_save(kept)
         return kept
+
+    def source_entries(self) -> list[dict]:
+        """Everything the Documents tab lists: ingested sources (ledger) with
+        their current state, plus sanitized documents that exist in the
+        workspace without an original in this project (an existing folder
+        that was added as a project)."""
+        docs = {d["doc_uid"]: d for d in self._index.list_documents()}
+        out, seen = [], set()
+        for e in self.ledger_entries():
+            e = dict(e)
+            uid = e.get("doc_uid") or ""
+            seen.add(uid)
+            raw = self.raw_dir / uid
+            e["has_sanitized"] = uid in docs
+            # True/False when known; None for copies made before the
+            # fingerprint was recorded
+            fp = e.pop("policy_fp", None)
+            e["custom"] = bool(e.get("custom"))
+            e["outdated"] = None if not fp else (
+                e["has_sanitized"] and fp != policy_fingerprint(
+                    self.policy, None, not e["custom"]))
+            e["can_reprocess"] = bool(uid) and raw.is_dir() and any(
+                f.is_file() for f in raw.iterdir())
+            out.append(e)
+        for uid, d in docs.items():
+            if uid in seen:
+                continue
+            raw = self.raw_dir / uid
+            out.append({
+                "doc_uid": uid, "source_name": d.get("source_name") or uid,
+                "source_path": None, "ingested_at": "",
+                "has_sanitized": True, "adopted": True,
+                "can_reprocess": raw.is_dir() and any(
+                    f.is_file() for f in raw.iterdir()),
+            })
+        return out
 
     def delete_document(self, doc_uid: str) -> bool:
         """Remove a document everywhere it might live. Idempotent: succeeds if

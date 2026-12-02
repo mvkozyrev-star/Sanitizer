@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -82,6 +83,9 @@ class Index:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # one connection is shared by the web threads and the processing
+        # thread: every public method runs under this lock (see _locked)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
@@ -110,7 +114,9 @@ class Index:
         # Replace any existing doc with the same uid (re-ingest).
         old = cur.execute("SELECT id FROM documents WHERE doc_uid=?", (doc_uid,)).fetchone()
         if old:
-            self._delete_document(old["id"])
+            # same transaction as the insert below: a reader never sees the
+            # document "missing" halfway through a re-ingest
+            self._delete_document(old["id"], commit=False)
 
         cur.execute(
             """INSERT INTO documents
@@ -148,13 +154,14 @@ class Index:
         self._conn.commit()
         return doc_id
 
-    def _delete_document(self, doc_id: int) -> None:
+    def _delete_document(self, doc_id: int, commit: bool = True) -> None:
         self._conn.execute("DELETE FROM chunks_fts WHERE document_id=?", (doc_id,))
         self._conn.execute("DELETE FROM chunk_vectors WHERE document_id=?", (doc_id,))
         self._conn.execute("DELETE FROM chunks WHERE document_id=?", (doc_id,))
         self._conn.execute("DELETE FROM images WHERE document_id=?", (doc_id,))
         self._conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
     def delete_document(self, doc_uid: str) -> bool:
         row = self._conn.execute(
@@ -319,3 +326,19 @@ def _to_fts_query(query: str) -> str:
             continue
         safe.append(f'"{core}"*' if prefix else f'"{core}"')
     return " OR ".join(safe) if safe else '""'
+
+
+def _locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        with self._lock:
+            return fn(self, *a, **kw)
+    return wrapper
+
+
+for _name in ("upsert_document", "delete_document", "search", "list_documents",
+              "get_document", "chunks_without_vectors", "add_vectors",
+              "semantic_search", "vector_stats", "stats"):
+    setattr(Index, _name, _locked(getattr(Index, _name)))
