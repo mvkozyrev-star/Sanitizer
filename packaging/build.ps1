@@ -1,0 +1,260 @@
+# Sanitizer packaging pipeline - run on Windows from C:\Sanitizer\packaging
+#   powershell -ExecutionPolicy Bypass -File build.ps1            (payload + stubs)
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Msix      (+ MSIX package)
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Inno      (+ direct installer, needs Inno Setup 6)
+#
+# Produces:  packaging\out\pkg\        the raw application layout
+#            packaging\out\Sanitizer.msix
+#            packaging\out\SanitizerSetup.exe
+param(
+    [switch]$Msix,
+    [switch]$Inno,
+    [string]$Version = "1.0.0.0",
+    # From Partner Center -> Product identity (after reserving the app name).
+    # Defaults build a sideload-testable package.
+    [string]$IdentityName = "Sanitizer.Dev",
+    [string]$IdentityPublisher = "CN=SanitizerDev",
+    [string]$PublisherDisplay = "Sanitizer",
+    # Store product id (e.g. 9NXXXXXXXXXX) from Partner Center -> Product
+    # identity. Enables the in-app "Check for updates" Store check.
+    [string]$StoreId = ""
+)
+$ErrorActionPreference = "Stop"
+$Root = Split-Path $PSScriptRoot -Parent           # C:\Sanitizer
+$Out  = Join-Path $PSScriptRoot "out"
+$Pkg  = Join-Path $Out "pkg"
+Write-Host "== Sanitizer build ==" -ForegroundColor Cyan
+Write-Host "Root: $Root"
+New-Item -Force -ItemType Directory $Out | Out-Null
+if (Test-Path $Pkg) {
+    # kill anything still running from a previous test of out\pkg (locks .pyds)
+    Get-Process | Where-Object { $_.Path -and $_.Path -like "$Pkg*" } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 700
+    Remove-Item -Recurse -Force $Pkg
+}
+New-Item -Force -ItemType Directory $Pkg, "$Pkg\app", "$Pkg\python", "$Pkg\Assets" | Out-Null
+
+# ---------------------------------------------------------------- 1. python
+# Bundle the embeddable CPython matching the venv's version, then reuse the
+# venv's site-packages verbatim (guaranteed-identical environment).
+$VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
+$PyVer  = & $VenvPy -c "import sys;print('%d.%d.%d'%sys.version_info[:3])"
+Write-Host "Bundling Python $PyVer (embeddable)"
+$EmbedZip = Join-Path $Out "python-embed.zip"
+if (-not (Test-Path $EmbedZip)) {
+    Invoke-WebRequest "https://www.python.org/ftp/python/$PyVer/python-$PyVer-embed-amd64.zip" -OutFile $EmbedZip
+}
+Expand-Archive $EmbedZip -DestinationPath "$Pkg\python" -Force
+
+# enable site-packages in the embeddable distro
+$Pth = Get-ChildItem "$Pkg\python\python*._pth" | Select-Object -First 1
+@("python$(($PyVer -split '\.')[0..1] -join '').zip", ".", "Lib", "Lib\site-packages", "import site") |
+    Set-Content $Pth.FullName
+
+# site-packages: copy from the venv, minus what must not ship
+Write-Host "Copying site-packages (this is the slow step)"
+$SiteSrc = Join-Path $Root ".venv\Lib\site-packages"
+$SiteDst = "$Pkg\python\Lib\site-packages"
+# Excluded, with why:
+#   pymupdf/fitz  - AGPL; AcroForm fields are read with pdfminer (MIT) instead
+#   pip/setuptools/wheel - not needed at runtime
+#   azure*/msrest/isodate/oauthlib/requests_oauthlib - Azure DocumentIntelligence
+#       OCR (presidio + markitdown optional); Sanitizer never calls it
+#   pydicom/gdcm  - DICOM medical-imaging engines in presidio; unused
+#   edge_tts/edge_playback - markitdown's text-to-speech extra; unused
+#   pythonwin/isapi/PyWin32.chm - pywin32 IDE + help; win32com (used) stays
+# (matplotlib is kept: presidio's core image_analyzer_engine imports it.)
+robocopy $SiteSrc $SiteDst /E /NFL /NDL /NJH /NJS /NP `
+    /XD "pymupdf*" "fitz*" "PyMuPDF*" "pip" "setuptools" "wheel" "__pycache__" `
+        "azure*" "msrest*" "isodate*" "oauthlib*" "requests_oauthlib*" `
+        "pydicom*" "gdcm*" "_gdcm*" "python_gdcm*" "edge_tts*" "edge_playback*" `
+        "pythonwin*" "isapi*" `
+    /XF "gdcm.py" "PyWin32.chm" | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy site-packages failed" }
+Get-ChildItem $SiteDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+
+# presidio-image-redactor's __init__ eagerly imports its Azure + DICOM engines,
+# which need the packages we just excluded. Guard those imports so the package
+# still loads (image scrubbing uses only the core engines).
+$PresInit = Join-Path $SiteDst "presidio_image_redactor\__init__.py"
+if (Test-Path $PresInit) {
+@'
+# isort: skip_file  (patched by Sanitizer build: optional heavy engines guarded)
+"""Image Redactor root module."""
+import logging
+
+from .ocr import OCR
+from .tesseract_ocr import TesseractOCR
+from .bbox import BboxProcessor
+from .image_processing_engine import ImagePreprocessor
+from .image_analyzer_engine import ImageAnalyzerEngine
+from .image_redactor_engine import ImageRedactorEngine
+from .image_processing_engine import (
+    ContrastSegmentedImageEnhancer,
+    BilateralFilter,
+    SegmentedAdaptiveThreshold,
+    ImageRescaling,
+)
+
+# Optional engines whose dependencies (Azure SDK / pydicom / gdcm) are not
+# bundled. Guarded so importing this package never fails without them.
+try:
+    from .document_intelligence_ocr import DocumentIntelligenceOCR
+except Exception:  # noqa: BLE001
+    DocumentIntelligenceOCR = None
+try:
+    from .image_pii_verify_engine import ImagePiiVerifyEngine
+except Exception:  # noqa: BLE001
+    ImagePiiVerifyEngine = None
+try:
+    from .dicom_image_redactor_engine import DicomImageRedactorEngine
+    from .dicom_image_pii_verify_engine import DicomImagePiiVerifyEngine
+except Exception:  # noqa: BLE001
+    DicomImageRedactorEngine = None
+    DicomImagePiiVerifyEngine = None
+
+logging.getLogger("presidio-image-redactor").addHandler(logging.NullHandler())
+
+__all__ = [
+    "OCR",
+    "TesseractOCR",
+    "DocumentIntelligenceOCR",
+    "BboxProcessor",
+    "ImageAnalyzerEngine",
+    "ImageRedactorEngine",
+    "ImagePreprocessor",
+    "ImagePiiVerifyEngine",
+    "DicomImageRedactorEngine",
+    "DicomImagePiiVerifyEngine",
+    "ContrastSegmentedImageEnhancer",
+    "BilateralFilter",
+    "SegmentedAdaptiveThreshold",
+    "ImageRescaling",
+]
+'@ | Set-Content -Encoding UTF8 $PresInit
+    Write-Host "Patched presidio-image-redactor (Azure/DICOM engines made optional)"
+}
+
+# tkinter is NOT in the embeddable distro but the folder pickers need it:
+# copy it from the venv's base interpreter.
+$BaseHome = (Select-String -Path (Join-Path $Root ".venv\pyvenv.cfg") -Pattern '^home = (.+)$').Matches[0].Groups[1].Value.Trim()
+Write-Host "Adding tkinter from $BaseHome"
+Copy-Item "$BaseHome\Lib\tkinter" "$Pkg\python\Lib\tkinter" -Recurse -Force
+Copy-Item "$BaseHome\tcl" "$Pkg\python\tcl" -Recurse -Force
+Get-ChildItem "$BaseHome\DLLs" | Where-Object { $_.Name -match '^(_tkinter\.pyd|tcl.*\.dll|tk.*\.dll|zlib1\.dll)$' } |
+    Copy-Item -Destination "$Pkg\python" -Force
+
+# ---------------------------------------------------------------- 2. app code
+Write-Host "Copying application code"
+foreach ($item in @("sanitizer", "serve.py", "requirements.txt",
+                    "THIRD-PARTY-LICENSES.md", "config.example.yaml")) {
+    $src = Join-Path $Root $item
+    if (Test-Path $src) { Copy-Item $src "$Pkg\app\$item" -Recurse -Force }
+}
+Get-ChildItem "$Pkg\app" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+Copy-Item (Join-Path $Root "sanitizer.ico") $Pkg -Force
+
+# stamp version + Store id so the in-app update check knows what it is
+Set-Content "$Pkg\app\app-version.txt" $Version -Encoding ASCII
+if ($StoreId) { Set-Content "$Pkg\app\store-id.txt" $StoreId -Encoding ASCII }
+
+# bundle the Tesseract OCR engine so scanned/printed docs get the most accurate
+# CPU OCR on machines with no system Tesseract (the Store build). Place a
+# portable Tesseract (tesseract.exe + DLLs + tessdata\eng.traineddata) at
+# <root>\tesseract to include it; ocr.py points pytesseract at <ROOT>\tesseract.
+$Tess = Join-Path $Root "tesseract"
+if (Test-Path (Join-Path $Tess "tesseract.exe")) {
+    Copy-Item $Tess "$Pkg\app\tesseract" -Recurse -Force
+    Write-Host "Bundled Tesseract engine"
+} else {
+    Write-Host "WARNING: Tesseract engine not found at $Tess - OCR will fall back to RapidOCR until it's added" -ForegroundColor Yellow
+}
+
+# bundle the semantic-search embedding model (~35 MB) so search-by-meaning
+# works offline out of the box; skipped with a warning if not downloaded yet
+$Bge = Join-Path $Root "models\bge-small-en-v1.5"
+if (Test-Path (Join-Path $Bge "model_quantized.onnx")) {
+    New-Item -Force -ItemType Directory "$Pkg\app\models" | Out-Null
+    Copy-Item $Bge "$Pkg\app\models\bge-small-en-v1.5" -Recurse -Force
+    Write-Host "Bundled semantic model"
+} else {
+    Write-Host "WARNING: semantic model not found at $Bge - package will download it on first use" -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------- 3. assets
+foreach ($a in @("StoreLogo.png", "Square150x150Logo.png", "Square44x44Logo.png")) {
+    Copy-Item (Join-Path $PSScriptRoot "assets\$a") "$Pkg\Assets\$a" -Force
+}
+
+# ---------------------------------------------------------------- 4. stubs
+Write-Host "Compiling native stubs"
+$Csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $Csc)) { throw "csc.exe not found - .NET Framework 4.x required" }
+
+# WebView2 SDK (once) from NuGet
+$Wv2Dir = Join-Path $Out "webview2-sdk"
+if (-not (Test-Path "$Wv2Dir\lib")) {
+    $nupkg = Join-Path $Out "webview2.nupkg.zip"
+    Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2" -OutFile $nupkg
+    Expand-Archive $nupkg -DestinationPath $Wv2Dir -Force
+}
+$Wv2Lib = (Get-ChildItem "$Wv2Dir\lib" -Directory | Where-Object Name -match "net4" | Select-Object -First 1).FullName
+Copy-Item "$Wv2Lib\Microsoft.Web.WebView2.Core.dll" $Pkg -Force
+Copy-Item "$Wv2Lib\Microsoft.Web.WebView2.WinForms.dll" $Pkg -Force
+Copy-Item "$Wv2Dir\runtimes\win-x64\native\WebView2Loader.dll" $Pkg -Force
+
+& $Csc /nologo /target:winexe /platform:x64 /out:"$Pkg\Sanitizer.exe" `
+    /win32icon:"$Root\sanitizer.ico" `
+    /r:"$Pkg\Microsoft.Web.WebView2.Core.dll" /r:"$Pkg\Microsoft.Web.WebView2.WinForms.dll" `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    "$PSScriptRoot\src\SanitizerShell.cs"
+& $Csc /nologo /target:exe /platform:x64 /out:"$Pkg\sanitizer-mcp.exe" `
+    /win32icon:"$Root\sanitizer.ico" "$PSScriptRoot\src\SanitizerMcp.cs"
+Write-Host "Stubs OK" -ForegroundColor Green
+
+# ---------------------------------------------------------------- 5. MSIX
+if ($Msix) {
+    Write-Host "Building MSIX"
+    # Store edition - commercial/business license
+    Set-Content "$Pkg\app\edition.txt" "Business" -Encoding ASCII
+    $manifest = Get-Content (Join-Path $PSScriptRoot "AppxManifest.template.xml") -Raw
+    $manifest = $manifest -replace '\{\{IDENTITY_NAME\}\}', $IdentityName `
+                          -replace '\{\{IDENTITY_PUBLISHER\}\}', $IdentityPublisher `
+                          -replace '\{\{VERSION\}\}', $Version `
+                          -replace '\{\{PUBLISHER_DISPLAY\}\}', $PublisherDisplay
+    Set-Content "$Pkg\AppxManifest.xml" $manifest -Encoding UTF8
+
+    $MakeAppx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $MakeAppx) { throw "makeappx.exe not found - install the Windows 10/11 SDK (winget install Microsoft.WindowsSDK)" }
+    & $MakeAppx.FullName pack /d $Pkg /p "$Out\Sanitizer.msix" /o
+    Write-Host "MSIX at packaging\out\Sanitizer.msix" -ForegroundColor Green
+    Write-Host "  Store submission: upload as-is (the Store signs it)."
+    Write-Host "  Local sideload test: sign with a self-signed cert first, e.g.:"
+    Write-Host '    $c = New-SelfSignedCertificate -Type Custom -Subject "CN=SanitizerDev" -KeyUsage DigitalSignature -FriendlyName SanitizerDev -CertStoreLocation Cert:\CurrentUser\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")'
+    Write-Host '    signtool sign /fd SHA256 /sha1 $c.Thumbprint packaging\out\Sanitizer.msix'
+}
+
+# ---------------------------------------------------------------- 6. Inno
+if ($Inno) {
+    $Iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $Iscc) {
+        $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+        if ($cmd) { $Iscc = $cmd.Source }
+    }
+    if (-not $Iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoSetup)" }
+    # Standalone (Provexar) edition - free for personal, non-commercial use
+    Set-Content "$Pkg\app\edition.txt" "Personal" -Encoding ASCII
+    # Each /D... must be ONE argument - build the strings first, then quote them,
+    # or PowerShell splits "flag=(expr)" into two args and ISCC treats the value
+    # as a second script filename.
+    $InnoVer = $Version -replace '\.\d+$',''
+    & $Iscc "/DVersion=$InnoVer" "/DPkgDir=$Pkg" "$PSScriptRoot\installer.iss"
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed (exit $LASTEXITCODE)" }
+    Write-Host "Installer at packaging\out\SanitizerSetup.exe" -ForegroundColor Green
+}
+Write-Host "Done." -ForegroundColor Cyan

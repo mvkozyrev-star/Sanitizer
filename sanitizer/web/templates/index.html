@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sanitizer</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <link rel="stylesheet" href="/static/style.css?v=20260729d" />
+  <script>
+    /* Apply the saved appearance before first paint (no flash). "system" =
+       no attribute, so the OS theme (prefers-color-scheme) wins. */
+    (function () {
+      try {
+        var t = localStorage.getItem("sanitizer-theme");
+        if (t === "light" || t === "dark")
+          document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">🛡️</span>
+      <div>
+        <h1>Sanitizer <span id="editionTag" class="editiontag"></span></h1>
+        <p class="tag">Convert · Sanitize · Index — before anything reaches an LLM</p>
+      </div>
+    </div>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <!-- current-project context strip -->
+  <div class="projbar">
+    <div class="projbar-left">
+      <span class="projbar-lbl">Project</span>
+      <select id="projSel"></select>
+      <span class="muted small projpath" id="projPath"></span>
+    </div>
+    <div class="projbar-right">
+      <button class="btn small" id="newProjBtn">+ New project</button>
+      <button class="btn ghost small" id="delProjBtn">Delete</button>
+    </div>
+  </div>
+
+  <nav class="tabs">
+    <div class="tabs-primary">
+      <button class="tab active" data-tab="ingest"><span class="tnum">1</span>Documents</button>
+      <button class="tab" data-tab="policy"><span class="tnum">2</span>Policy</button>
+      <button class="tab" data-tab="library"><span class="tnum">3</span>Sanitized</button>
+      <button class="tab" data-tab="connect"><span class="tnum">4</span>Connect AI</button>
+    </div>
+    <div class="tabs-secondary">
+      <button class="tab" data-tab="tools">Un-redact</button>
+      <button class="tab tab-accent" data-tab="search">🔎 Search in Sanitized</button>
+      <button class="tab" data-tab="settings">Settings</button>
+      <button class="tab" data-tab="about">About</button>
+    </div>
+  </nav>
+
+  <main>
+    <!-- INGEST -->
+    <section id="tab-ingest" class="panel active">
+      <!-- the whole pipeline at a glance -->
+      <div class="steprail">
+        <div class="srstep on"><span class="srdot">1</span><span>Add files</span></div>
+        <div class="srline"></div>
+        <div class="srstep"><span class="srdot">2</span><span>Sanitize</span></div>
+        <div class="srline"></div>
+        <div class="srstep"><span class="srdot">3</span><span>Searchable library</span></div>
+        <div class="srline"></div>
+        <div class="srstep"><span class="srdot">4</span><span>Answer with AI</span></div>
+      </div>
+
+      <div class="card">
+        <h2>Add documents</h2>
+        <p class="muted lead">Drop in PDFs, Office files, images or text. Sanitizer removes
+          sensitive data on this computer and indexes what's left for your AI assistant.
+          <button type="button" class="link" data-toggle="howIngest">How it works</button></p>
+        <div id="howIngest" class="foldout" hidden>
+          <p class="muted small">Each file is converted to clean Markdown, drawing and image
+            text is read with OCR, sensitive data is removed or tokenized per this project's
+            policy, and the result is indexed for keyword and semantic search. Originals never
+            leave this machine.</p>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <input type="file" id="fileInput" multiple hidden />
+          <div class="dz-icon">📄</div>
+          <p class="dz-main"><strong>Drop files here</strong></p>
+          <p class="muted small">or <button class="link" id="pickFilesBtn">browse your computer</button></p>
+          <p class="muted small dz-note" id="engineNote"></p>
+        </div>
+
+        <!-- batch handling: compact, tucked under the dropzone -->
+        <div class="handling">
+          <span class="handling-lbl">When sensitive data is found:</span>
+          <div class="seg">
+            <label class="seg-opt">
+              <input type="radio" name="mode" value="reversible" checked />
+              <span><strong>Replace with tokens</strong><em>reversible — un-redact later</em></span>
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="mode" value="destructive" />
+              <span><strong>Remove permanently</strong><em>destructive — not recoverable</em></span>
+            </label>
+          </div>
+        </div>
+
+        <div id="stagedWrap" hidden>
+          <div class="section-head">
+            <h3>Ready to process</h3>
+            <button class="btn ghost small" id="clearStagedBtn">Clear all</button>
+          </div>
+          <p class="muted small">Each file follows the project policy unless you customize it.</p>
+          <div id="stagedList" class="stagedlist"></div>
+          <div class="cta-row">
+            <button class="btn btn-lg" id="startBtn">Start processing</button>
+          </div>
+        </div>
+
+        <div id="ingestQueue" class="queue"></div>
+
+        <div id="ingestedWrap" hidden>
+          <div class="section-head">
+            <h3>Already in this project</h3>
+          </div>
+          <p class="muted small">Files added earlier. If a source file is moved or deleted its
+            entry is dropped automatically — the sanitized copy stays in your Library.</p>
+          <div id="ingestedList" class="stagedlist"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- POLICY -->
+    <section id="tab-policy" class="panel">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h2>Policy — <span id="polProjName"></span></h2>
+            <p class="muted small" style="margin:2px 0 0">Applied to every file added to this project, unless overridden per file.</p>
+          </div>
+          <button class="btn" id="savePolicyBtn">Save policy</button>
+        </div>
+
+        <h3>What must be sanitized</h3>
+        <div id="policyGrid" class="entgrid"></div>
+
+        <h3>Always redact these terms</h3>
+        <div class="optrow">
+          <textarea id="polTerms" rows="4"
+            placeholder="One word or phrase per line, e.g.&#10;Acme Water District&#10;ACME"></textarea>
+          <p class="muted small">Client names, project code names, facility names —
+            anything that must never reach an AI, even if the automatic detector
+            misses it. Case-insensitive, whole words/phrases only: listing
+            <code>ACME</code> redacts it in prose but leaves equipment tags like
+            <code>ACME_BLOWER_POS_ALT</code> intact. Applies to files processed
+            after saving.</p>
+        </div>
+
+        <h3>Never redact these terms</h3>
+        <div class="optrow">
+          <textarea id="polIgnore" rows="4"
+            placeholder="One word or phrase per line, e.g.&#10;John Deere&#10;Gardner Denver"></textarea>
+          <p class="muted small">Vendor names, product lines, place-named brands —
+            anything the detector keeps mistaking for personal data. Matched the
+            same way as above (case-insensitive, whole words/phrases). If a term
+            is in both lists, "always redact" wins. Applies to files processed
+            after saving.</p>
+        </div>
+
+        <details class="advanced">
+          <summary>Detection model &amp; advanced options</summary>
+
+          <h3>Detection model</h3>
+          <div class="optrow">
+            <select id="polModel" class="modelsel"></select>
+            <p class="muted small">The large model catches free-text names/locations
+              most reliably; the small model is ~3–4× faster. Structured data (emails,
+              SSNs, phones, keys) is caught equally well by both.</p>
+          </div>
+
+          <h3>Options</h3>
+          <div class="optrow">
+            <label class="optline">
+              <input type="checkbox" id="polOcr" />
+              <span><strong>Read drawing/image text into the index (OCR)</strong> —
+                text inside drawings and scanned images is extracted, sanitized, and made
+                searchable. <span id="ocrEngineNote" class="muted"></span></span>
+            </label>
+            <label class="optline">
+              <input type="checkbox" id="polPreserve" />
+              <span><strong>Protect engineering identifiers</strong> — never redact
+                standards references (ASTM A529, ANSI B16.1), instrument/equipment tags
+                (AI-42, BL-101), durations ("0 to 120 seconds"), or Series/Model/Class
+                designations, even when the detector mistakes them for personal data.
+                Recommended for technical specs.</span>
+            </label>
+            <label class="optline">
+              <input type="checkbox" id="polAnon" />
+              <span><strong>Anonymous file names</strong> — name sanitized files
+                <code>doc-&lt;fingerprint&gt;</code> instead of echoing the original
+                filename. Use when filenames themselves are confidential (client names
+                etc.). Originals keep their real names in Sanitizer's private storage.</span>
+            </label>
+            <label class="optline">
+              <input type="checkbox" id="polScrub" />
+              <span><strong>Scrub extracted image files</strong> — paint boxes over PII
+                inside the extracted image files themselves (uses Tesseract if installed,
+                otherwise the built-in RapidOCR engine; images stay local either way).</span>
+            </label>
+          </div>
+
+          <h3>Default mode</h3>
+          <div class="optrow">
+            <label class="optline"><input type="radio" name="polmode" value="reversible" />
+              <span>Reversible (tokens + local vault)</span></label>
+            <label class="optline"><input type="radio" name="polmode" value="destructive" />
+              <span>Destructive (permanent)</span></label>
+          </div>
+        </details>
+
+        <h3 class="mt">Project location</h3>
+        <p class="muted small" id="polLocation"></p>
+      </div>
+    </section>
+
+    <!-- LIBRARY -->
+    <section id="tab-library" class="panel">
+      <div class="card">
+        <div class="row-between">
+          <h2>Sanitized documents</h2>
+          <div class="rowtools">
+            <button class="btn ghost small" id="openFolderLibBtn">Open folder</button>
+            <button class="btn ghost small" id="refreshLib">Refresh</button>
+          </div>
+        </div>
+        <div id="libraryList" class="doclist"></div>
+      </div>
+      <div class="card" id="docDetail" hidden></div>
+    </section>
+
+    <!-- SEARCH -->
+    <section id="tab-search" class="panel">
+      <div class="card">
+        <h2>Search</h2>
+        <p class="muted">The exact index your AI assistant sees for this project.</p>
+        <div class="searchbar">
+          <input type="text" id="searchInput" placeholder="Search this project…" />
+          <button class="btn" id="searchBtn">Search</button>
+        </div>
+        <div class="search-opts">
+          <div class="seg seg-sm">
+            <label class="seg-opt"><input type="radio" name="smode" value="keyword" checked />
+              <span><strong>Keyword</strong><em>exact terms, tags</em></span></label>
+            <label class="seg-opt"><input type="radio" name="smode" value="semantic" />
+              <span><strong>Semantic</strong><em>by meaning</em></span></label>
+          </div>
+          <div class="sem-build">
+            <button class="btn ghost small" id="semBuildBtn">Build semantic index</button>
+            <span class="muted small" id="semStatus"></span>
+          </div>
+        </div>
+        <div id="searchResults" class="results"></div>
+      </div>
+    </section>
+
+    <!-- UN-REDACT -->
+    <section id="tab-tools" class="panel">
+      <div class="card">
+        <h2>Un-redact an answer</h2>
+        <p class="muted">Paste an AI response that contains tokens like
+          <code>[PERSON_1]</code>. Sanitizer swaps them back using this project's local
+          vault. <strong>Reversible-mode documents only.</strong></p>
+        <textarea id="unredactIn" rows="7" placeholder="Paste text containing [TOKEN_n] placeholders…"></textarea>
+        <div class="cta-row">
+          <button class="btn" id="unredactBtn">Un-redact</button>
+        </div>
+        <textarea id="unredactOut" rows="7" readonly placeholder="Restored text appears here…"></textarea>
+      </div>
+    </section>
+
+    <!-- CONNECT -->
+    <section id="tab-connect" class="panel">
+      <div class="card">
+        <h2>Connect your AI assistant</h2>
+        <p class="muted">Sanitizer doesn't lock you into one AI. It prepares a clean,
+          fully sanitized copy of this project that <strong>any</strong> assistant can
+          read — Claude, ChatGPT, Codex, Cursor, Copilot, Gemini, whatever you use.
+          Copy the prompt below and paste it into your assistant.</p>
+
+        <h3>Copy this prompt</h3>
+        <div class="copybox">
+          <textarea id="connectPrompt" rows="9" readonly></textarea>
+          <div class="copybox-actions">
+            <button class="btn" id="copyPromptBtn">Copy prompt</button>
+            <span class="muted small" id="copyPromptNote"></span>
+          </div>
+        </div>
+
+        <h3>Project folder</h3>
+        <p class="muted small">Everything the assistant needs is in this folder — sanitized
+          Markdown, a searchable index, and a <code>CONNECT.md</code> that tells it how to
+          search. Your originals and the un-redact vault stay private, outside this folder.</p>
+        <div class="pathcopy">
+          <input type="text" id="connectPath" readonly />
+          <button class="btn ghost" id="copyPathBtn">Copy path</button>
+          <button class="btn ghost" id="openFolderBtn">Open folder</button>
+        </div>
+
+        <h3>How to use it</h3>
+        <ul class="toollist">
+          <li>Paste the prompt into a new chat, then point the assistant at the folder —
+            open it as a project/workspace, or attach the files.</li>
+          <li>Ask normally, e.g. <em>"what are the blower surge protection requirements?
+            Cite the page."</em></li>
+          <li>Everything the assistant sees is already sanitized, so it's safe to use with
+            any cloud AI.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="tab-settings" class="panel">
+      <div class="card">
+        <h2>Settings</h2>
+
+        <div class="set-group">
+          <h3>Appearance</h3>
+          <p class="muted small">How Sanitizer looks. "Follow desktop" matches your
+            Windows light/dark setting and is the default.</p>
+          <div class="theme-row">
+            <label class="pickcard"><input type="radio" name="theme" value="system" checked />
+              <div><strong>Follow desktop</strong><span>Match the system theme</span></div></label>
+            <label class="pickcard"><input type="radio" name="theme" value="light" />
+              <div><strong>Light</strong></div></label>
+            <label class="pickcard"><input type="radio" name="theme" value="dark" />
+              <div><strong>Dark</strong></div></label>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <h3>Default folder for sanitized documents</h3>
+          <p class="muted small">Where new projects are created when you don't choose a
+            folder yourself. Each project gets its own subfolder here, named after the
+            project.</p>
+          <div class="pathrow">
+            <input type="text" id="setDataRoot" placeholder="e.g. C:\Users\you\Documents\Sanitized" />
+            <button class="btn ghost" id="setDataRootBrowse" type="button">Browse…</button>
+          </div>
+          <div class="set-actions">
+            <button class="btn" id="saveDataRootBtn">Save folder</button>
+            <button class="btn ghost small" id="resetDataRootBtn" type="button">Reset to default</button>
+            <span class="muted small" id="setDataRootNote"></span>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <h3>Default policy for new projects</h3>
+          <p class="muted small">New projects start from this policy — you can still change
+            any project's policy later. Changing it here does not affect existing projects.</p>
+
+          <h3>What must be sanitized</h3>
+          <div id="setPolicyGrid" class="entgrid"></div>
+
+          <h3>Default mode</h3>
+          <div class="optrow">
+            <label class="optline"><input type="radio" name="setmode" value="reversible" />
+              <span>Reversible (tokens + local vault)</span></label>
+            <label class="optline"><input type="radio" name="setmode" value="destructive" />
+              <span>Destructive (permanent)</span></label>
+          </div>
+
+          <details class="advanced">
+            <summary>Options &amp; always / never-redact terms</summary>
+            <div class="optrow">
+              <label class="optline"><input type="checkbox" id="setOcr" />
+                <span><strong>Read drawing/image text into the index (OCR)</strong></span></label>
+              <label class="optline"><input type="checkbox" id="setPreserve" />
+                <span><strong>Protect engineering identifiers</strong></span></label>
+              <label class="optline"><input type="checkbox" id="setAnon" />
+                <span><strong>Anonymous file names</strong></span></label>
+              <label class="optline"><input type="checkbox" id="setScrub" />
+                <span><strong>Scrub extracted image files</strong></span></label>
+            </div>
+            <label class="flabel">Always redact these terms</label>
+            <textarea id="setTerms" rows="3" placeholder="One word or phrase per line"></textarea>
+            <label class="flabel">Never redact these terms</label>
+            <textarea id="setIgnore" rows="3" placeholder="One word or phrase per line"></textarea>
+          </details>
+
+          <div class="set-actions">
+            <button class="btn" id="saveDefaultPolicyBtn">Save default policy</button>
+            <span class="muted small" id="setPolicyNote"></span>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <h3>Text recognition (OCR)</h3>
+          <p class="muted small">Reads text out of scanned pages and drawings so it can be
+            sanitized and indexed. A cleanup pass (deskew, denoise, upscale) runs first to
+            boost accuracy on photos and old scans.</p>
+          <div class="setrow">
+            <label class="flabel" for="setOcrEngine">OCR engine</label>
+            <select id="setOcrEngine">
+              <option value="auto">Automatic — best available (recommended)</option>
+              <option value="tesseract">Tesseract 5 — best for printed &amp; multi-column pages</option>
+              <option value="rapidocr">RapidOCR — fast, good for short labels</option>
+            </select>
+          </div>
+          <label class="optline"><input type="checkbox" id="setOcrPre" checked />
+            <span><strong>Clean up images before OCR</strong>
+              <span class="muted">deskew · denoise · upscale — recommended</span></span></label>
+          <div class="set-actions">
+            <button class="btn" id="saveOcrBtn">Save OCR settings</button>
+            <span class="muted small" id="ocrNote"></span>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <h3>Sanitizer updates</h3>
+          <p class="muted small">Updates install through the Microsoft Store and carry the
+            app together with its detection and search models, so redaction behavior never
+            changes behind your back.</p>
+          <label class="pickcard"><input type="radio" name="updmode" value="auto" />
+            <div><strong>Install updates automatically</strong>
+              <span>Keep Sanitizer on the latest version — new versions install through the Store as they're released.</span></div></label>
+          <label class="pickcard"><input type="radio" name="updmode" value="notify" checked />
+            <div><strong>Check for updates and let me choose</strong>
+              <span>Check on launch and let me know when a new version is available.</span></div></label>
+          <label class="pickcard"><input type="radio" name="updmode" value="manual" />
+            <div><strong>Manually</strong>
+              <span>Never check on its own — only when I click "Check for updates now".</span></div></label>
+          <div class="set-actions">
+            <button class="btn ghost" id="updCheckSetBtn">Check for updates now</button>
+            <span class="muted small" id="updModeNote"></span>
+          </div>
+          <div id="updResultsSet" class="updlist"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABOUT -->
+    <section id="tab-about" class="panel">
+      <div class="card">
+        <h2>Why Sanitizer</h2>
+        <p id="editionLine" class="editionline"></p>
+        <p class="muted">AI assistants are at their best when they can read your
+          project documents — and at their most dangerous when those documents
+          carry things they were never meant to see. Sanitizer prepares document
+          packages that are safe, light, and built for how AI actually reads.</p>
+
+        <div class="pitchgrid">
+          <div class="pitch">
+            <div class="picon">🛡️</div>
+            <h3>Nothing sensitive ever reaches an AI</h3>
+            <p class="muted">Every document is scrubbed <strong>on this computer,
+              before</strong> any AI is involved: names, contacts, client
+              identities, credentials, keys — removed or replaced with opaque
+              tokens per your project policy. Originals and the un-redact vault
+              stay in Sanitizer's private storage; the AI-ready workspace contains
+              sanitized material only. In reversible mode, answers can be
+              un-redacted locally — so the AI works blind, but you don't.</p>
+          </div>
+          <div class="pitch">
+            <div class="picon">🪶</div>
+            <h3>Heavy formats in, lightweight files out</h3>
+            <p class="muted">A 40&nbsp;MB PDF or Word file is mostly baggage:
+              layout data, embedded fonts, metadata, binary bloat. Sanitizer
+              converts everything to clean Markdown and flat CSV — the same
+              content at a fraction of the size. Your AI spends its tokens and
+              its context window on the actual engineering text, not on format
+              garbage, which makes answers cheaper <em>and</em> sharper.</p>
+          </div>
+          <div class="pitch">
+            <div class="picon">🔎</div>
+            <h3>A searchable database, not a pile of files</h3>
+            <p class="muted">Every document is chunked and indexed twice — a
+              full-text index for exact terms, tags and standards references,
+              and a semantic index that finds passages by meaning. Paste the
+              folder into any assistant and it can pull the five relevant
+              paragraphs instead of swallowing five hundred pages, and cite the
+              page they came from.</p>
+          </div>
+        </div>
+
+        <p class="muted small" style="margin-top:14px">Everything — conversion, OCR,
+          sanitation, indexing, search — runs locally. No cloud services, no
+          uploads, no accounts. The only thing an AI ever sees is what's left
+          after Sanitizer is done.</p>
+
+        <h3 class="mt">Updates</h3>
+        <p class="muted small">Sanitizer updates through the Microsoft Store —
+          each update carries the app together with its detection and search
+          models, so redaction behavior never changes behind your back.
+          Checking contacts the Store catalog only, and only when you click.</p>
+        <button class="btn ghost small" id="updCheckBtn">Check for updates</button>
+        <div id="updResults" class="updlist"></div>
+
+        <h3 class="mt">Contact</h3>
+        <p class="muted small">Sanitizer is made by <strong>Provexar</strong> —
+          <a href="https://provexar.ai" target="_blank" rel="noopener">provexar.ai</a> ·
+          support: <a href="mailto:info@provexar.ai" target="_blank">info@provexar.ai</a></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===== New project wizard ===== -->
+  <div id="modalBack" class="modalback" hidden>
+    <div class="modal wizard">
+      <div class="wiz-head">
+        <h2 id="wizTitle">New project</h2>
+        <ol class="wiz-dots" id="wizDots">
+          <li class="on" data-step="1"><span>1</span>Name</li>
+          <li data-step="2"><span>2</span>Policy</li>
+          <li data-step="3"><span>3</span>Handling</li>
+        </ol>
+      </div>
+
+      <!-- STEP 1 — name & location -->
+      <div class="wiz-step" id="wizStep1">
+        <h3 class="wiz-q">Name this project</h3>
+        <label class="flabel">Project name</label>
+        <input type="text" id="npName" placeholder="e.g. Acme Plant Upgrade" />
+
+        <label class="flabel">Where to keep the sanitized files <span class="muted">(optional)</span></label>
+        <div class="pathrow">
+          <input type="text" id="npPath" placeholder="Leave empty for the default location" />
+          <button class="btn ghost" id="npBrowse" type="button">Browse…</button>
+        </div>
+        <p class="muted small">This folder is the AI-ready workspace — sanitized files,
+          <code>MANIFEST.md</code> and the search index only, safe to open with AI agents.
+          Originals and the un-redact vault stay inside Sanitizer, never in this folder.</p>
+      </div>
+
+      <!-- STEP 2 — policy -->
+      <div class="wiz-step" id="wizStep2" hidden>
+        <h3 class="wiz-q">What should Sanitizer protect?</h3>
+        <label class="pickcard">
+          <input type="radio" name="wizprotect" value="custom" checked />
+          <div>
+            <strong>Customize for this project</strong>
+            <span>Start from your default policy and adjust anything below.</span>
+          </div>
+        </label>
+        <label class="pickcard">
+          <input type="radio" name="wizprotect" value="standard" />
+          <div>
+            <strong>Use the default policy</strong>
+            <span>Apply your Settings → Default policy as-is, nothing to change here.</span>
+          </div>
+        </label>
+
+        <div id="wizCustom">
+          <h3>What must be sanitized</h3>
+          <div id="wizEntGrid" class="entgrid"></div>
+
+          <label class="flabel">Always redact these terms <span class="muted">(optional)</span></label>
+          <textarea id="wizTerms" rows="2"
+            placeholder="One per line — client, project or facility names the detector might miss"></textarea>
+
+          <details class="advanced">
+            <summary>Never-redact terms, detection model &amp; options</summary>
+            <label class="flabel">Never redact these terms</label>
+            <textarea id="wizIgnore" rows="2"
+              placeholder="One per line — vendor / product names the detector mistakes for people or places"></textarea>
+            <h3>Detection model</h3>
+            <select id="wizModel" class="modelsel"></select>
+            <div class="optrow">
+              <label class="optline"><input type="checkbox" id="wizOcr" />
+                <span><strong>Read drawing/image text into the index (OCR)</strong></span></label>
+              <label class="optline"><input type="checkbox" id="wizPreserve" />
+                <span><strong>Protect engineering identifiers</strong></span></label>
+              <label class="optline"><input type="checkbox" id="wizAnon" />
+                <span><strong>Anonymous file names</strong></span></label>
+              <label class="optline"><input type="checkbox" id="wizScrub" />
+                <span><strong>Scrub extracted image files</strong></span></label>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- STEP 3 — handling -->
+      <div class="wiz-step" id="wizStep3" hidden>
+        <h3 class="wiz-q">How should sensitive data be handled?</h3>
+        <label class="pickcard">
+          <input type="radio" name="wizmode" value="reversible" checked />
+          <div>
+            <strong>Replace with tokens <span class="rec">recommended</span></strong>
+            <span>PII becomes stable tokens like <code>[PERSON_1]</code>. You can
+              un-redact AI answers later using this project's local encrypted vault.</span>
+          </div>
+        </label>
+        <label class="pickcard">
+          <input type="radio" name="wizmode" value="destructive" />
+          <div>
+            <strong>Remove permanently</strong>
+            <span>PII is replaced with <code>[REDACTED:…]</code> and cannot be
+              recovered. Choose this when originals must be unrecoverable.</span>
+          </div>
+        </label>
+        <p class="muted small">You can change this any time in the project's Policy tab.</p>
+      </div>
+
+      <p class="err small" id="npErr"></p>
+
+      <div class="wiz-foot">
+        <button class="btn ghost" id="npCancel" type="button">Cancel</button>
+        <div class="wiz-foot-right">
+          <button class="btn ghost" id="wizBack" type="button" hidden>Back</button>
+          <button class="btn" id="wizNext" type="button">Next</button>
+          <button class="btn" id="npCreate" type="button" hidden>Create project</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete project modal -->
+  <div id="delModalBack" class="modalback" hidden>
+    <div class="modal">
+      <h2>Delete project “<span id="delProjName"></span>”?</h2>
+      <p class="muted">Choose what happens to the files:</p>
+      <div class="optrow">
+        <button class="btn ghost" id="delKeepBtn">Remove from list — keep all files on disk</button>
+        <button class="btn danger" id="delPurgeBtn">Delete everything — sanitized workspace,
+          originals, and the un-redact vault</button>
+      </div>
+      <p class="muted small">“Delete everything” is permanent: originals stored by
+        Sanitizer and the vault are erased, so previously redacted tokens can never be
+        restored. Your source files outside Sanitizer are not touched.</p>
+      <div class="row-between" style="margin-top:10px">
+        <span></span>
+        <button class="btn ghost" id="delCancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/app.js?v=20260729d"></script>
+</body>
+</html>

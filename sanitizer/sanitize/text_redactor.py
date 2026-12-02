@@ -1,0 +1,297 @@
+"""Apply redaction to text, in either destructive or reversible mode.
+
+This is engine-agnostic: it takes any analyzer exposing
+`.analyze(text, entities, score_threshold) -> [Result(entity_type,start,end,score)]`.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Optional
+
+from .vault import Vault
+
+
+@dataclass
+class Span:
+    entity_type: str
+    start: int
+    end: int
+    text: str
+    replacement: str
+
+
+@dataclass
+class RedactionResult:
+    text: str
+    spans: list[Span] = field(default_factory=list)
+    entity_counts: dict[str, int] = field(default_factory=dict)
+    mode: str = "reversible"
+
+
+def _resolve_overlaps(results) -> list:
+    """Greedy non-overlapping selection preferring higher score then longer."""
+    ordered = sorted(
+        results,
+        key=lambda r: (r.start, -r.score, -(r.end - r.start)),
+    )
+    chosen = []
+    last_end = -1
+    for r in ordered:
+        if r.start >= last_end and r.end > r.start:
+            chosen.append(r)
+            last_end = r.end
+    return chosen
+
+
+def _segment(text: str, max_chars: int) -> list[str]:
+    """Split text into <=max_chars pieces on newline boundaries.
+
+    Keeping segments bounded is what lets the app process arbitrarily large
+    files on a modest laptop: spaCy's NER memory scales with the length of the
+    string it's handed, so we never hand it more than one segment at a time.
+    """
+    n = len(text)
+    if n <= max_chars:
+        return [text]
+    segments: list[str] = []
+    i = 0
+    while i < n:
+        end = min(i + max_chars, n)
+        if end < n:
+            nl = text.rfind("\n", i + int(max_chars * 0.5), end)
+            if nl != -1:
+                end = nl + 1
+        segments.append(text[i:end])
+        i = end
+    return segments
+
+
+_PRESERVE_COMPILED = None
+
+
+def _preserve_patterns():
+    """Compiled full-match allowlist of engineering identifiers (cached)."""
+    global _PRESERVE_COMPILED
+    if _PRESERVE_COMPILED is None:
+        import re as _re
+        from .entities import PRESERVE_ENGINEERING_PATTERNS
+        _PRESERVE_COMPILED = [
+            _re.compile(r"^(?:%s)$" % p, _re.IGNORECASE)
+            for p in PRESERVE_ENGINEERING_PATTERNS
+        ]
+    return _PRESERVE_COMPILED
+
+
+import re as _re
+
+# PII shapes that must NEVER be preserved, even when they also fit an
+# engineering-identifier pattern (an SSN 123-45-6789 or phone 450-939-0799
+# would otherwise pass as a "section number"). Deny wins over allow.
+_PII_DENY = [
+    _re.compile(r"^\d{3}-\d{2}-\d{4}$"),                              # SSN
+    _re.compile(r"^\+?\d{0,3}[\s.\-]?\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}$"),  # US phone
+    _re.compile(r"^(?:\d[ \-]?){13,19}$"),                            # card
+    _re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
+                r"(?:25[0-5]|2[0-4]\d|1?\d?\d)$"),                    # IPv4
+]
+
+
+def _phone_plausible(span_text: str) -> bool:
+    """A real phone number has 7-15 digits and no date separator. Kills the
+    common false positives: dates ("05/22"), short task/figure numbers, and
+    over-long digit runs that NER occasionally grabs on noisy OCR text."""
+    if "/" in span_text:
+        return False
+    digits = sum(c.isdigit() for c in span_text)
+    return 7 <= digits <= 15
+
+
+def _is_preserved(span_text: str) -> bool:
+    s = " ".join(span_text.split()).strip("()[]{}.,;:- ")
+    if not s:
+        return False
+    if any(rx.match(s) for rx in _PII_DENY):
+        return False
+    return any(rx.match(s) for rx in _preserve_patterns())
+
+
+def _compile_custom_terms(terms) -> list:
+    """User-specified always-redact terms (client names etc.).
+
+    Word-boundary anchored and case-insensitive: 'ACME' matches in prose but
+    NOT inside identifiers like ACME_BLOWER_POS_ALT (underscore is a word
+    character, so \\b doesn't fire there) — tag names stay intact.
+    """
+    import re as _re
+    out = []
+    for t in terms or []:
+        t = " ".join(str(t).split())
+        if len(t) < 2:
+            continue
+        pat = _re.escape(t)
+        if t[0].isalnum() or t[0] == "_":
+            pat = r"\b" + pat
+        if t[-1].isalnum() or t[-1] == "_":
+            pat = pat + r"\b"
+        out.append(_re.compile(pat, _re.IGNORECASE))
+    return out
+
+
+def redact_text(
+    text: str,
+    analyzer,
+    *,
+    entities: Optional[list[str]] = None,
+    score_threshold: float = 0.35,
+    mode: str = "reversible",
+    destructive_marker: str = "REDACTED",
+    vault: Optional[Vault] = None,
+    max_segment_chars: int = 100_000,
+    on_progress=None,
+    preserve_engineering: bool = True,
+    custom_terms: Optional[list[str]] = None,
+    ignore_terms: Optional[list[str]] = None,
+) -> RedactionResult:
+    if not text:
+        if on_progress:
+            on_progress(1, 1)
+        return RedactionResult(text="", mode=mode)
+
+    if mode == "reversible" and vault is None:
+        raise ValueError("reversible mode requires a Vault instance")
+
+    # Stream large inputs through the detector segment by segment so peak
+    # memory stays bounded regardless of document size.
+    if len(text) > max_segment_chars:
+        segments = _segment(text, max_segment_chars)
+        total = len(segments)
+        out_parts: list[str] = []
+        all_spans: list[Span] = []
+        totals: Counter = Counter()
+        base = 0
+        term_rx = _compile_custom_terms(custom_terms)
+        ign_rx = _compile_custom_terms(ignore_terms)
+        for i, seg in enumerate(segments):
+            r = _redact_segment(seg, analyzer, entities, score_threshold,
+                                mode, destructive_marker, vault,
+                                preserve_engineering, term_rx, ign_rx)
+            out_parts.append(r.text)
+            for s in r.spans:
+                all_spans.append(Span(s.entity_type, s.start + base,
+                                      s.end + base, s.text, s.replacement))
+            totals.update(r.entity_counts)
+            base += len(seg)
+            if on_progress:
+                on_progress(i + 1, total)
+        return RedactionResult(text="".join(out_parts), spans=all_spans,
+                               entity_counts=dict(totals), mode=mode)
+
+    res = _redact_segment(text, analyzer, entities, score_threshold,
+                          mode, destructive_marker, vault,
+                          preserve_engineering,
+                          _compile_custom_terms(custom_terms),
+                          _compile_custom_terms(ignore_terms))
+    if on_progress:
+        on_progress(1, 1)
+    return res
+
+
+@dataclass
+class _Match:
+    entity_type: str
+    start: int
+    end: int
+    score: float
+
+
+def _redact_segment(
+    text: str,
+    analyzer,
+    entities: Optional[list[str]],
+    score_threshold: float,
+    mode: str,
+    destructive_marker: str,
+    vault: Optional[Vault],
+    preserve_engineering: bool = True,
+    custom_term_rx: Optional[list] = None,
+    ignore_term_rx: Optional[list] = None,
+) -> RedactionResult:
+    results = analyzer.analyze(text, entities, score_threshold)
+    if preserve_engineering:
+        # MONEY and US_ZIP are exempt: a bare amount ("60.00") or a ZIP+4
+        # ("27127-1043") also fits the engineering section/drawing-number
+        # shape, and preserving it would leak the very value the user asked to
+        # protect. Neither is ever an engineering identifier.
+        results = [r for r in results
+                   if r.entity_type in ("MONEY", "US_ZIP")
+                   or not _is_preserved(text[r.start:r.end])]
+    # Precision filters for the two noisiest NER/regex entities:
+    #  * ORGANIZATION: drop ordinary contract/legal boilerplate ("the
+    #    Agreement", "Party", "FLSA") that NER mislabels as a company.
+    #  * PHONE_NUMBER: drop date-like or too-short/too-long hits (e.g. a
+    #    "05/22" date or a stray "7-607006" caught on OCR noise).
+    from .entities import is_org_boilerplate
+    kept = []
+    for r in results:
+        seg = text[r.start:r.end]
+        if r.entity_type == "ORGANIZATION" and is_org_boilerplate(seg):
+            continue
+        if r.entity_type == "PHONE_NUMBER" and not _phone_plausible(seg):
+            continue
+        kept.append(r)
+    results = kept
+    # User ignore-list: any detector hit overlapping an ignored word/phrase is
+    # dropped (e.g. "John Deere" flagged as PERSON, or a partial hit on just
+    # "John" inside it). Explicit always-redact terms below still win, since
+    # they are added after this filter.
+    if ignore_term_rx:
+        ignored = []
+        for rx in ignore_term_rx:
+            for m in rx.finditer(text):
+                ignored.append((m.start(), m.end()))
+        if ignored:
+            results = [r for r in results
+                       if not any(r.start < e and s < r.end
+                                  for s, e in ignored)]
+    # Custom always-redact terms are added AFTER the preserve filter, so a
+    # user-listed client name is redacted even if it happens to fit an
+    # engineering-identifier shape. Any detector span that overlaps a custom
+    # match is dropped first — otherwise a partial detector hit (e.g. LOCATION
+    # on just "Acme Water") could shadow the full term and leave
+    # "Sewer District" behind.
+    if custom_term_rx:
+        custom = []
+        for rx in custom_term_rx:
+            for m in rx.finditer(text):
+                custom.append(_Match("CUSTOM_TERM", m.start(), m.end(), 1.0))
+        if custom:
+            results = [r for r in results
+                       if not any(r.start < c.end and c.start < r.end
+                                  for c in custom)]
+            results.extend(custom)
+    chosen = _resolve_overlaps(results)
+
+    spans: list[Span] = []
+    counts: Counter = Counter()
+
+    # Build replacements, then splice from the end so indices stay valid.
+    for r in sorted(chosen, key=lambda x: x.start):
+        original = text[r.start:r.end]
+        if mode == "destructive":
+            replacement = f"[{destructive_marker}:{r.entity_type}]"
+        else:
+            replacement = vault.get_or_create_token(r.entity_type, original)
+        spans.append(Span(r.entity_type, r.start, r.end, original, replacement))
+        counts[r.entity_type] += 1
+
+    out = text
+    for span in sorted(spans, key=lambda s: s.start, reverse=True):
+        out = out[:span.start] + span.replacement + out[span.end:]
+
+    return RedactionResult(
+        text=out,
+        spans=spans,
+        entity_counts=dict(counts),
+        mode=mode,
+    )

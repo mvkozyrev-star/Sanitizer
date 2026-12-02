@@ -1,0 +1,734 @@
+"""End-to-end ingestion pipeline (project-aware).
+
+    source file
+        -> convert to raw markdown + extract images        (convert/)
+        -> OCR drawing/image text, appended to markdown    (convert/ocr.py)
+        -> redact text (destructive | reversible)          (sanitize/)
+        -> optionally scrub extracted image files          (sanitize/)
+        -> write sanitized markdown to disk
+        -> chunk + index for FTS search                    (index/)
+
+Because OCR text is appended BEFORE redaction, anything readable inside
+drawings (names, phone numbers on title blocks, ...) is sanitized exactly like
+body text and lands in the searchable index in redacted form.
+
+RAW artifacts (originals, extracted images, the vault) stay under the
+project's data dir and NEVER enter the search index, so anything an LLM can
+reach through the index or MCP server is sanitized by construction.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Config, get_config
+from .convert import convert_document
+from .convert.ocr import get_ocr
+from .index import Index
+from .index.chunker import chunk_markdown
+from .sanitize import build_analyzer, redact_text
+from .sanitize.image_redactor import redact_image
+from .sanitize.vault import Vault
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-").lower()
+    return s or "doc"
+
+
+def _tesseract_available() -> bool:
+    """True only if the Tesseract OCR binary is actually runnable."""
+    if shutil.which("tesseract"):
+        return True
+    try:
+        import pytesseract
+        pytesseract.get_tesseract_version()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(65536), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+@dataclass
+class IngestReport:
+    doc_uid: str
+    title: str
+    source_name: str
+    mode: str
+    sanitized_md_path: str
+    char_count: int
+    chunk_count: int
+    entity_counts: dict = field(default_factory=dict)
+    images: list = field(default_factory=list)
+    images_extracted: int = 0
+    images_redacted: int = 0
+    ocr_engine: str = ""
+    ocr_images_read: int = 0
+    ocr_chars: int = 0
+    encoding: str = "utf-8"
+    artifacts: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    analyzer_engine: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "doc_uid": self.doc_uid,
+            "title": self.title,
+            "source_name": self.source_name,
+            "mode": self.mode,
+            "sanitized_md_path": self.sanitized_md_path,
+            "char_count": self.char_count,
+            "chunk_count": self.chunk_count,
+            "entity_counts": self.entity_counts,
+            "images": self.images,
+            "images_extracted": self.images_extracted,
+            "images_redacted": self.images_redacted,
+            "ocr_engine": self.ocr_engine,
+            "ocr_images_read": self.ocr_images_read,
+            "ocr_chars": self.ocr_chars,
+            "encoding": self.encoding,
+            "artifacts": self.artifacts,
+            "warnings": self.warnings,
+            "analyzer_engine": self.analyzer_engine,
+        }
+
+
+class Pipeline:
+    """One Pipeline per project. If no project is given, paths and policy come
+    from the global config (the "default" project uses exactly those paths, so
+    pre-project data stays visible)."""
+
+    def __init__(self, config: Config | None = None, project=None):
+        self.cfg = config or get_config()
+        self.project = project
+        rc = self.cfg.redaction
+
+        if project is not None:
+            project.ensure_dirs()
+            self.data_root = Path(project.data_dir)
+            self.raw_dir = project.raw_dir
+            self.sanitized_dir = project.sanitized_dir
+            self.index_db_path = project.index_db
+            self.vault_db_path = project.vault_db
+            self.vault_key_path = project.vault_key
+            self.policy = dict(project.policy)
+        else:
+            self.cfg.ensure_dirs()
+            from .projects import PRIVATE_HOME
+            priv = PRIVATE_HOME / "default"
+            self.data_root = self.cfg.data_dir
+            self.raw_dir = priv / "raw"
+            self.sanitized_dir = self.cfg.sanitized_dir
+            self.index_db_path = self.cfg.index_db
+            self.vault_db_path = priv / "vault.db"
+            self.vault_key_path = priv / "vault.key"
+            self.raw_dir.mkdir(parents=True, exist_ok=True)
+            self.policy = {
+                "default_mode": rc.get("default_mode", "reversible"),
+                "entities": list(rc.get("entities", [])),
+                "ocr_images": True,
+                "redact_images": bool(rc.get("redact_images", False)),
+            }
+
+        self._index = Index(self.index_db_path)
+        self._vault: Vault | None = None
+
+    def _resolve_model(self, model: str | None = None) -> str | None:
+        """Per-file override > project policy > global config > auto."""
+        rc = self.cfg.redaction
+        m = model or self.policy.get("spacy_model") or rc.get("spacy_model")
+        return None if m in (None, "", "auto") else m
+
+    def _get_analyzer(self, model: str | None = None):
+        from .sanitize.analyzer import get_analyzer
+        return get_analyzer(self.cfg.redaction.get("language", "en"),
+                            self._resolve_model(model))
+
+    @property
+    def analyzer_engine(self) -> str:
+        return getattr(self._get_analyzer(), "engine_name", "unknown")
+
+    def set_policy(self, policy: dict) -> None:
+        self.policy = dict(policy)
+
+    def _get_vault(self) -> Vault:
+        if self._vault is None:
+            self._vault = Vault(self.vault_db_path, self.vault_key_path)
+        return self._vault
+
+    # ------------------------------------------------------------------
+    def ingest(self, source: Path, mode: str | None = None,
+               entities: list[str] | None = None,
+               ocr: bool | None = None,
+               scrub_images: bool | None = None,
+               model: str | None = None,
+               source_path: str | None = None,
+               on_progress=None) -> IngestReport:
+        """Ingest one file.
+
+        mode/entities/ocr/scrub_images/model default to the project policy;
+        pass explicit values to override per file.
+        """
+        source = Path(source)
+        rc = self.cfg.redaction
+        pol = self.policy
+        analyzer = self._get_analyzer(model)
+        mode = mode or pol.get("default_mode", "reversible")
+        if mode not in ("reversible", "destructive"):
+            raise ValueError(f"Unknown redaction mode: {mode}")
+        entities = list(entities) if entities is not None \
+            else list(pol.get("entities", []))
+        do_ocr = pol.get("ocr_images", True) if ocr is None else bool(ocr)
+        do_scrub = pol.get("redact_images", False) if scrub_images is None \
+            else bool(scrub_images)
+
+        threshold = float(rc.get("score_threshold", 0.35))
+        marker = rc.get("destructive_marker", "REDACTED")
+
+        def emit(label, frac):
+            if on_progress:
+                try:
+                    on_progress(label, max(0.0, min(1.0, frac)))
+                except Exception:  # noqa: BLE001
+                    pass
+
+        sha = _sha256(source)
+        # Workspace naming: normally a recognizable slug of the filename;
+        # with anonymize_filenames the artifacts are doc-<fingerprint> so the
+        # AI-ready folder carries no trace of the original name at all.
+        if pol.get("anonymize_filenames", False):
+            base = f"doc-{sha[:12]}"
+            doc_uid = base
+        else:
+            base = _slug(source.stem)
+            doc_uid = f"{base}-{sha[:8]}"
+
+        raw_doc_dir = self.raw_dir / doc_uid
+        raw_img_dir = raw_doc_dir / "images"
+        san_doc_dir = self.sanitized_dir / doc_uid
+        san_img_dir = san_doc_dir / "images"
+        for d in (raw_doc_dir, raw_img_dir, san_doc_dir, san_img_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        # keep a local copy of the original for provenance (never indexed)
+        try:
+            shutil.copy2(source, raw_doc_dir / source.name)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 1) convert  (0.02 -> 0.12)
+        emit("Reading & converting document", 0.02)
+
+        def _conv_cb(done, total):
+            if total:
+                emit(f"Reading & converting — page {done}/{total}",
+                     0.02 + 0.10 * (done / total))
+
+        conv = convert_document(
+            source, raw_img_dir, on_progress=_conv_cb,
+            min_image_dim=int(rc.get("min_image_dimension", 64)),
+            max_images=int(rc.get("max_images_per_doc", 200)),
+        )
+        warnings = list(conv.warnings)
+        imgs = list(conv.images)
+        images_extracted = len(imgs)
+        emit("Converted to Markdown", 0.12)
+
+        # 2) OCR drawing/image text into the document  (0.12 -> 0.40)
+        markdown = conv.markdown
+        ocr_engine = ""
+        ocr_images_read = 0
+        ocr_chars = 0
+        if do_ocr and imgs:
+            engine_name, _fn = get_ocr()
+            if engine_name is None:
+                warnings.append(
+                    "OCR is enabled for this project but no OCR engine is "
+                    "available (RapidOCR not installed, Tesseract not found) — "
+                    "drawing/image text was NOT added to the index.")
+            else:
+                from .convert.ocr import run_ocr
+                ocr_engine = engine_name
+                n = len(imgs)
+                parts: list[str] = []
+                for i, img in enumerate(imgs):
+                    emit(f"Reading drawing text (OCR) — {i + 1}/{n}",
+                         0.12 + 0.28 * (i / n))
+                    text = run_ocr(img).strip()
+                    if text:
+                        ocr_images_read += 1
+                        ocr_chars += len(text)
+                        # Heading numbers the drawing instead of echoing the
+                        # image filename (which is derived from the SOURCE
+                        # file name and would leak it into sanitized output).
+                        parts.append(
+                            f"## Text in drawing {i + 1} (OCR)\n\n{text}")
+                if parts:
+                    from .convert.converter import _looks_garbled
+                    ocr_block = "\n\n".join(parts)
+                    # Scanned PDFs carry a junk embedded text layer AND get
+                    # re-OCR'd here, which previously doubled the content (two
+                    # differently-garbled copies). If the embedded text looks
+                    # garbled, drop it and keep only the OCR — otherwise append
+                    # the OCR as drawing text to the clean base.
+                    if markdown.strip() and _looks_garbled(markdown):
+                        markdown = "# Image text (OCR)\n\n" + ocr_block
+                        warnings.append(
+                            "Embedded PDF text layer looked garbled; used OCR "
+                            "text instead of the embedded layer.")
+                    else:
+                        markdown = (markdown
+                                    + "\n\n# Drawing / image text (OCR)\n\n"
+                                    + ocr_block)
+        emit("Drawing text read" if ocr_images_read else "OCR step done", 0.40)
+
+        # 3) redact text  (0.40 -> 0.85)
+        vault = self._get_vault() if mode == "reversible" else None
+
+        def _seg_cb(done, total):
+            if total:
+                emit(f"Removing sensitive data — segment {done}/{total}",
+                     0.40 + 0.45 * (done / total))
+
+        red = redact_text(
+            markdown, analyzer,
+            entities=entities, score_threshold=threshold,
+            mode=mode, destructive_marker=marker, vault=vault,
+            max_segment_chars=int(rc.get("max_segment_chars", 100000)),
+            on_progress=_seg_cb,
+            preserve_engineering=bool(pol.get("preserve_engineering", True)),
+            custom_terms=pol.get("custom_terms") or [],
+            ignore_terms=pol.get("ignore_terms") or [],
+        )
+        sanitized_md = red.text
+        emit("Sensitive data removed", 0.85)
+
+        # Title must come from SANITIZED text (raw first lines may contain PII).
+        from .convert.converter import _guess_title
+        title = _guess_title(sanitized_md, source)
+
+        # 4) optional local image scrubbing  (0.85 -> 0.95)
+        from .sanitize.image_redactor import scrub_available
+        image_records = []
+        if do_scrub and images_extracted:
+            can_scrub, _scrub_engine = scrub_available()
+            if not can_scrub:
+                warnings.append(
+                    "Image scrubbing is on but no scrubbing engine is "
+                    f"available — {images_extracted} image(s) were extracted "
+                    "locally but not scrubbed.")
+            else:
+                n_img = len(imgs)
+                for i, img in enumerate(imgs):
+                    emit(f"Scrubbing images — {i + 1}/{n_img}",
+                         0.85 + 0.10 * (i / max(1, n_img)))
+                    dst = san_img_dir / (Path(img).stem + ".png")
+                    res = redact_image(img, dst, entities=entities,
+                                       score_threshold=threshold)
+                    rel = res.output_path.relative_to(self.data_root).as_posix()
+                    image_records.append({
+                        "path": rel,
+                        "redacted": res.redacted,
+                        "entities": res.entities,
+                        "warning": res.warning,
+                    })
+                    if res.warning:
+                        warnings.append(res.warning)
+        emit("Images processed", 0.95)
+
+        # 5) write sanitized markdown (+ header)
+        header = _md_header(source.name, doc_uid, mode, red.entity_counts)
+        md_path = san_doc_dir / f"{base}.md"
+        md_path.write_text(header + sanitized_md, encoding="utf-8")
+        artifacts = [md_path.relative_to(self.data_root).as_posix()]
+
+        # 5b) flat CSV artifacts (line-oriented, greppable; same vault ->
+        # identical tokens across every file in the project)
+        if conv.sheets:
+            emit("Writing flat CSV artifacts", 0.955)
+            multi = len(conv.sheets) > 1
+            for sheet_name, csv_text in conv.sheets.items():
+                red_s = redact_text(
+                    csv_text, analyzer,
+                    entities=entities, score_threshold=threshold,
+                    mode=mode, destructive_marker=marker, vault=vault,
+                    max_segment_chars=int(rc.get("max_segment_chars", 100000)),
+                    preserve_engineering=bool(
+                        pol.get("preserve_engineering", True)),
+                    custom_terms=pol.get("custom_terms") or [],
+                    ignore_terms=pol.get("ignore_terms") or [],
+                )
+                if multi and _slug(sheet_name) != base:
+                    csv_name = f"{base}__{_slug(sheet_name)}.csv"
+                else:
+                    csv_name = f"{base}.csv"
+                csv_path = san_doc_dir / csv_name
+                csv_path.write_text(red_s.text, encoding="utf-8")
+                artifacts.append(
+                    csv_path.relative_to(self.data_root).as_posix())
+
+        # 5c) sidecar metadata (feeds MANIFEST.md)
+        meta = {
+            "doc_uid": doc_uid,
+            "source_sha256": sha,
+            "mode": mode,
+            "source_encoding": conv.encoding,
+            "conversion_engine": conv.engine,
+            "analyzer_engine": getattr(analyzer, "engine_name", "unknown"),
+            "ocr_engine": ocr_engine,
+            "artifacts": artifacts,
+        }
+        (san_doc_dir / "meta.json").write_text(
+            json.dumps(meta, indent=2), encoding="utf-8")
+
+        # 6) chunk + index  (0.95 -> 1.0)
+        emit("Indexing for search", 0.96)
+        chunks = chunk_markdown(
+            sanitized_md,
+            int(self.cfg.index.get("chunk_chars", 1200)),
+            int(self.cfg.index.get("chunk_overlap", 150)),
+        )
+        doc_id = self._index.upsert_document(
+            doc_uid=doc_uid,
+            # workspace index must not carry the original filename — the
+            # sanitized artifact name is the document's public identity
+            source_name=md_path.name,
+            source_ext=source.suffix.lower(),
+            title=title,
+            redaction_mode=mode,
+            sanitized_md_path=md_path.relative_to(self.data_root).as_posix(),
+            source_sha256=sha,
+            char_count=len(sanitized_md),
+            entity_counts=red.entity_counts,
+            warnings=warnings,
+            chunks=chunks,
+            images=image_records,
+        )
+        # 7) semantic embeddings (0.96 -> 0.99), if the engine is ready
+        if pol.get("semantic_index", True):
+            try:
+                from . import semantic
+                if semantic.available():
+                    mine = [m for m in self._index.chunks_without_vectors()
+                            if m["document_id"] == doc_id]
+                    n = len(mine)
+                    for i in range(0, n, 64):
+                        part = mine[i:i + 64]
+                        emit(f"Semantic embeddings — {min(i + 64, n)}/{n}",
+                             0.96 + 0.03 * (min(i + 64, n) / max(1, n)))
+                        vecs = semantic.embed_texts(
+                            [p["content"] for p in part])
+                        self._index.add_vectors(
+                            [(p["chunk_id"], p["document_id"],
+                              vecs[j].tobytes())
+                             for j, p in enumerate(part)],
+                            semantic.MODEL_NAME)
+                else:
+                    warnings.append(
+                        "Semantic index skipped — engine not set up yet "
+                        "(build it once from the Search tab).")
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"Semantic embedding failed: {e}")
+
+        try:
+            self.write_manifest()
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"MANIFEST.md update failed: {e}")
+        try:
+            self._ledger_update({
+                "doc_uid": doc_uid,
+                "source_name": source.name,
+                "source_path": source_path,   # None for browser uploads
+                "sha256": sha,
+                "ingested_at": __import__("datetime").datetime.now()
+                .strftime("%Y-%m-%d %H:%M"),
+            })
+        except Exception:  # noqa: BLE001
+            pass
+        emit("Done", 1.0)
+
+        return IngestReport(
+            doc_uid=doc_uid, title=title, source_name=source.name,
+            mode=mode, sanitized_md_path=str(md_path),
+            char_count=len(sanitized_md), chunk_count=len(chunks),
+            entity_counts=red.entity_counts, images=image_records,
+            images_extracted=images_extracted, images_redacted=len(image_records),
+            ocr_engine=ocr_engine, ocr_images_read=ocr_images_read,
+            ocr_chars=ocr_chars,
+            encoding=conv.encoding, artifacts=artifacts,
+            warnings=warnings,
+            analyzer_engine=getattr(analyzer, "engine_name", "unknown"),
+        )
+
+    # ------------------------------------------------------------------
+    def search(self, query: str, limit: int = 10):
+        return self._index.search(query, limit)
+
+    def semantic_search(self, query: str, limit: int = 10) -> list[dict]:
+        from . import semantic
+        if not semantic.available():
+            raise RuntimeError("semantic engine not ready")
+        return self._index.semantic_search(semantic.embed_query(query), limit)
+
+    def semantic_backfill(self, progress_cb=None, batch: int = 64) -> dict:
+        """Embed every chunk that doesn't have a vector yet."""
+        from . import semantic
+        missing = self._index.chunks_without_vectors()
+        total, done = len(missing), 0
+        for i in range(0, total, batch):
+            part = missing[i:i + batch]
+            vecs = semantic.embed_texts([p["content"] for p in part])
+            self._index.add_vectors(
+                [(p["chunk_id"], p["document_id"], vecs[j].tobytes())
+                 for j, p in enumerate(part)], semantic.MODEL_NAME)
+            done += len(part)
+            if progress_cb:
+                progress_cb(done, total)
+        return {"embedded": done, **self._index.vector_stats()}
+
+    def list_documents(self):
+        return self._index.list_documents()
+
+    def get_document(self, doc_uid: str, include_content: bool = True):
+        return self._index.get_document(doc_uid, include_content)
+
+    def preview_redactions(self, source, entities: list[str] | None = None,
+                           model: str | None = None, max_samples: int = 40):
+        """Dry run: convert + detect and return what WOULD be redacted, without
+        writing anything to the index, ledger, or sanitized store. Image OCR is
+        skipped for speed, so counts cover the text/form layer only. Samples
+        include the original matched text so the user can spot false positives
+        (e.g. a stray number caught as MONEY) before committing a real run."""
+        import tempfile
+        source = Path(source)
+        rc = self.cfg.redaction
+        pol = self.policy
+        analyzer = self._get_analyzer(model)
+        entities = list(entities) if entities is not None \
+            else list(pol.get("entities", []))
+        threshold = float(rc.get("score_threshold", 0.35))
+        with tempfile.TemporaryDirectory() as tmp:
+            conv = convert_document(
+                source, Path(tmp),
+                min_image_dim=int(rc.get("min_image_dimension", 64)),
+                max_images=int(rc.get("max_images_per_doc", 200)),
+            )
+        markdown = conv.markdown or ""
+        red = redact_text(
+            markdown, analyzer,
+            entities=entities, score_threshold=threshold,
+            mode="destructive", destructive_marker="X", vault=None,
+            max_segment_chars=int(rc.get("max_segment_chars", 100000)),
+            preserve_engineering=bool(pol.get("preserve_engineering", True)),
+            custom_terms=pol.get("custom_terms") or [],
+            ignore_terms=pol.get("ignore_terms") or [],
+        )
+        samples: list[dict] = []
+        seen: set = set()
+        for s in red.spans:
+            key = (s.entity_type, s.text)
+            if key in seen:
+                continue
+            seen.add(key)
+            samples.append({"entity": s.entity_type, "text": s.text})
+            if len(samples) >= max_samples:
+                break
+        return {
+            "counts": red.entity_counts,
+            "total": int(sum(red.entity_counts.values())),
+            "samples": samples,
+            "chars": len(markdown),
+            "ocr_skipped": bool(conv.images),
+        }
+
+    # ---- ingest ledger (private): which sources went in, and from where --
+    def _ledger_file(self) -> Path:
+        return self.raw_dir.parent / "ingested.json"
+
+    def _ledger_load(self) -> list[dict]:
+        try:
+            return json.loads(self._ledger_file().read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _ledger_save(self, entries: list[dict]) -> None:
+        try:
+            self._ledger_file().parent.mkdir(parents=True, exist_ok=True)
+            self._ledger_file().write_text(
+                json.dumps(entries, indent=1), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ledger_update(self, entry: dict) -> None:
+        entries = [e for e in self._ledger_load()
+                   if e.get("doc_uid") != entry["doc_uid"]]
+        entries.append(entry)
+        self._ledger_save(entries)
+
+    def ledger_entries(self, prune_missing: bool = True) -> list[dict]:
+        """Previously ingested files. Entries whose recorded source path no
+        longer exists on disk are dropped (uploads without a path stay)."""
+        entries = self._ledger_load()
+        if not prune_missing:
+            return entries
+        kept, changed = [], False
+        for e in entries:
+            sp = e.get("source_path")
+            if sp and not Path(sp).exists():
+                changed = True
+                continue
+            kept.append(e)
+        if changed:
+            self._ledger_save(kept)
+        return kept
+
+    def delete_document(self, doc_uid: str) -> bool:
+        """Remove a document everywhere it might live. Idempotent: succeeds if
+        it removed ANYTHING (sanitized/raw files, the ledger entry, or the
+        index row). The ingested list is driven by the ledger, so dropping that
+        entry is a successful removal even when the search index has drifted out
+        of sync and no longer has the doc_uid."""
+        removed = False
+        for base in (self.sanitized_dir, self.raw_dir):
+            d = base / doc_uid
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+                removed = True
+        before = self._ledger_load()
+        after = [e for e in before if e.get("doc_uid") != doc_uid]
+        if len(after) != len(before):
+            self._ledger_save(after)
+            removed = True
+        if self._index.delete_document(doc_uid):
+            removed = True
+        try:
+            self.write_manifest()
+        except Exception:  # noqa: BLE001
+            pass
+        return removed
+
+    def delete_sanitized(self, doc_uid: str) -> bool:
+        """Remove ONLY the sanitized output for a document — the sanitized
+        folder plus its rows in the search index — while keeping the original
+        attached to the project. The raw copy and the ingest-ledger entry stay,
+        so the document still appears under the Documents tab and can be
+        re-sanitized. Idempotent: succeeds if it removed anything."""
+        removed = False
+        d = self.sanitized_dir / doc_uid
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+            removed = True
+        if self._index.delete_document(doc_uid):
+            removed = True
+        try:
+            self.write_manifest()
+        except Exception:  # noqa: BLE001
+            pass
+        return removed
+
+    def write_manifest(self) -> Path:
+        """Regenerate MANIFEST.md at the workspace root — one line per file:
+        what it is, where it came from, content fingerprint, row/char count,
+        encoding. This is the first thing an AI assistant should read."""
+        docs = self._index.list_documents()
+        name = self.project.name if self.project else "Default"
+        lines = [
+            f"# MANIFEST — Sanitizer workspace \"{name}\"",
+            "",
+            "Every file below is SANITIZED: sensitive data was removed or replaced",
+            "before indexing. Placeholder tokens like [PERSON_17] are STABLE across",
+            "all files in this workspace (same token = same original value), so",
+            "identifiers can be cross-referenced between files. [REDACTED:TYPE]",
+            "markers (destructive mode) are not cross-referenceable.",
+            "All files are UTF-8; 'source-encoding' notes the original encoding",
+            "where it differed, and 'content-sha256' fingerprints the source",
+            "content (use it for version identity). Text extracted from PDFs carries",
+            "'===== PAGE n =====' markers for citable grep hits. Nothing is",
+            "normalized: typos, blank fields, and inconsistencies in the source",
+            "are preserved verbatim — treat them as data.",
+            "",
+            "AI agents: CONNECT.md in this folder explains how to query this",
+            "workspace — use the Sanitizer MCP tools first; direct SQLite access",
+            "is a fallback only.",
+            "",
+            "## Files",
+            "",
+        ]
+        for d in docs:
+            uid = d["doc_uid"]
+            meta = {}
+            mp = self.sanitized_dir / uid / "meta.json"
+            if mp.exists():
+                try:
+                    meta = json.loads(mp.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    meta = {}
+            total = sum((d.get("entity_counts") or {}).values())
+            sha12 = (meta.get("source_sha256") or "")[:12] or "unknown"
+            enc = meta.get("source_encoding", "utf-8")
+            arts = meta.get("artifacts") or [f"sanitized/{uid}"]
+            main = arts[0]
+            lines.append(
+                f"- {main} | content-sha256: {sha12} | "
+                f"ingested: {d.get('created_at', '?')} | mode: "
+                f"{d.get('redaction_mode', '?')} | chars: {d.get('char_count', 0)} | "
+                f"source-encoding: {enc} | redactions: {total}")
+            for a in arts[1:]:
+                lines.append(
+                    f"- {a} | flat CSV companion of {Path(main).name} | "
+                    f"content-sha256: {sha12} | same tokens as the .md")
+        lines += [
+            "",
+            "## index.db (SQLite, secondary representation)",
+            "",
+            "Same sanitized content, chunked for full-text search. Tables:",
+            "- documents(id, doc_uid, source_name, source_ext, title,",
+            "  redaction_mode, sanitized_md_path, source_sha256, char_count,",
+            "  entity_counts_json, warnings_json, created_at)",
+            "- chunks(id, document_id, chunk_index, heading, content)",
+            "- images(id, document_id, path, redacted, entities_json, warning)",
+            "- chunks_fts: FTS5 over chunks(content, heading) — query with MATCH.",
+            "",
+            "This folder contains ONLY sanitized material and is safe to open",
+            "as an AI workspace. Originals, staged files, and the un-redaction",
+            "vault are stored in Sanitizer's private storage, outside this",
+            "folder, and are not reachable from here.",
+        ]
+        path = self.data_root / "MANIFEST.md"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def unredact(self, text: str) -> str:
+        """Reverse tokens -> originals (reversible mode only). Local use only."""
+        return self._get_vault().unredact(text)
+
+    def stats(self) -> dict:
+        s = self._index.stats()
+        s["analyzer_engine"] = self.analyzer_engine
+        return s
+
+    def close(self) -> None:
+        self._index.close()
+        if self._vault:
+            self._vault.close()
+
+
+def _md_header(source_name: str, doc_uid: str, mode: str, counts: dict) -> str:
+    # NOTE: no original filename here — this header travels with the workspace.
+    total = sum(counts.values())
+    parts = ", ".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "none"
+    return (
+        f"<!-- Sanitized by Sanitizer | uid: {doc_uid} "
+        f"| mode: {mode} | redactions: {total} ({parts}) -->\n\n"
+    )

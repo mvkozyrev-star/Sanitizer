@@ -1,0 +1,52 @@
+# Sanitizer configuration (copy to config.yaml to customize).
+# Any key omitted here falls back to the built-in defaults.
+
+data_dir: data
+
+redaction:
+  default_mode: reversible          # reversible (tokens + vault) | destructive
+  destructive_marker: REDACTED
+  score_threshold: 0.35
+  language: en
+  max_segment_chars: 100000
+  spacy_model: null                 # null = auto (lg > md > sm); or en_core_web_sm for speed
+  entities:
+    - PERSON
+    - EMAIL_ADDRESS
+    - PHONE_NUMBER
+    - CREDIT_CARD
+    - CRYPTO
+    - IBAN_CODE
+    - IP_ADDRESS
+    - US_SSN
+    - US_BANK_NUMBER
+    - US_DRIVER_LICENSE
+    - US_PASSPORT
+    - US_ITIN
+    - LOCATION
+    - US_ZIP
+    - NRP
+    - MEDICAL_LICENSE
+    - URL
+    - DATE_TIME
+    - MONEY
+    - API_KEY
+    - AWS_ACCESS_KEY
+    - PRIVATE_KEY_BLOCK
+  redact_images: false
+  min_image_dimension: 64
+  max_images_per_doc: 200
+
+vault:
+  key_file: vault.key
+  db_file: vault.db
+
+index:
+  db_file: index.db
+  chunk_chars: 1200
+  chunk_overlap: 150
+
+server:
+  host: 127.0.0.1
+  port: 8765
+  open_browser: true

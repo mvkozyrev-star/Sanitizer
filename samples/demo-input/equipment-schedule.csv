@@ -1,4 +1,0 @@
-tag,description,area,status,customer
-CHWP-1,Lead chilled-water pump,Central Plant,Active,Acme Thermal Systems
-CHWP-2,Standby chilled-water pump,Central Plant,Standby,Acme Thermal Systems
-CHWT-1,Leaving-water temperature sensor,Central Plant,Active,Acme Thermal Systems
