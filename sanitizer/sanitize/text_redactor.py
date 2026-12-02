@@ -353,6 +353,12 @@ _NAME_STOP = frozenset({
     "first", "last", "middle", "full", "legal", "maiden", "contact",
     "emergency", "relationship", "information", "details", "data",
     "use", "only", "required", "optional", "please", "check", "box",
+    "attn", "attention", "manager", "director", "officer", "partner",
+    "president", "supervisor", "administrator", "coordinator", "contracts",
+    "legal", "human", "payroll", "billing", "sales", "support", "general",
+    "managing", "counsel", "representative", "agent", "owner", "member",
+    "party", "parties", "client", "clients", "consultant", "company",
+    "signature", "address", "city", "print", "same", "above", "below",
 })
 _NAME_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "prof", "mx",
                           "hon", "rev", "sr", "sra"})
@@ -398,6 +404,10 @@ def _name_run(text, pos, max_tokens=5):
                 break
         pos += sep.end()
     if start is None:
+        return None
+    # "Signature: Signature:" / "Print Name: Print Name:" — two-column forms
+    # repeat the label; a "value" that is itself followed by a colon is a label
+    if _re.match(r"[ \t]*:", text[end:end + 3]):
         return None
     while end > start and text[end - 1] in ".,":
         end -= 1
@@ -474,11 +484,20 @@ _LABELED_VALUES = [
      r"alien|uscis|npi|dea|mrn|ein|vin|esdocid|doc(?:ument)?|user|"
      r"login)[ \t]*(?:id(?:entification)?|no\b\.?|num\b\.?|number|#)"
      r"|\bmrn|\bein|\bvin|\bnpi|\bid)" + r"[ \t]*(?:no\b\.?|number|#)?[ \t]*[:#=\-]?[ \t]*",
-     r"[A-Z0-9](?:[A-Z0-9]|[\-/.](?=[A-Z0-9])){3,24}"),
+     r"[A-Z0-9](?:[A-Z0-9]|[\-/.](?=[A-Z0-9])){3,63}"),
+    # address form fields: the whole value after the label
+    ("LOCATION",
+     r"(?:(?:street|mailing|home|work|billing|shipping|residential|current|"
+     r"previous|permanent)[ \t]+)?address(?:[ \t]*(?:line)?[ \t]*\d)?"
+     r"[ \t]*:[ \t]*",
+     r"[^\s:][^:\n]{2,80}?(?=[ \t]{2,}|[ \t]*$)"),
+    ("LOCATION",
+     r"(?:city|town|county|state|province|country)[ \t]*:[ \t]*",
+     r"(?-i:[A-Z][A-Za-z.'\-]*(?:[ ][A-Z][A-Za-z.'\-]*){0,3})"),
     # credentials: whatever follows the label, digits or not
     ("API_KEY",
-     r"(?:password|passwd|passphrase|passcode|pwd|pin|secret|security[ \t]+"
-     r"(?:code|answer))[ \t]*(?:is\b)?[ \t]*[:=\-]?[ \t]*",
+     r"(?:password|passwd|passphrase|passcode|pwd|pin|security[ \t]+"
+     r"(?:code|answer))[ \t]*(?:is\b)?[ \t]*[:=]?[ \t]*",
      r"\S{4,64}"),
     ("ID_NUMBER",
      r"(?:user[ \t]?name|user[ \t]?id|login(?:[ \t]+(?:name|id))?|"
@@ -487,7 +506,7 @@ _LABELED_VALUES = [
     ("ID_NUMBER",
      r"(?:invoice|order|ticket|claim|case|policy|contract|account|file|"
      r"reference|confirmation|tracking|plate|ext|extension)\.?[ \t]*[:#]?[ \t]*",
-     r"(?=[A-Z0-9\-/]*\d{3})[A-Z0-9](?:[A-Z0-9]|[\-/](?=[A-Z0-9])){3,24}"),
+     r"(?=[A-Z0-9\-/]*\d{3})[A-Z0-9](?:[A-Z0-9]|[\-/](?=[A-Z0-9])){3,63}"),
     ("DATE_TIME",
      r"(?:exp(?:ir(?:y|es|ation))?\.?(?:[ \t]+date)?|valid[ \t]+thru|good[ \t]+thru)"
      r"[ \t]*[:\-]?[ \t]*",
@@ -516,8 +535,10 @@ def _labeled_value_spans(text, entities):
     global _LABELED_COMPILED
     if _LABELED_COMPILED is None:
         _LABELED_COMPILED = [
-            (ent, _re.compile(r"(?<![A-Za-z])" + lab + r"(?P<v>" + val + r")"
-                              r"(?![A-Za-z0-9])", _re.IGNORECASE))
+            (ent, _re.compile(
+                r"(?<![A-Za-z])" + lab + r"(?P<v>" + val + r")"
+                + ("" if ent == "LOCATION" else r"(?![A-Za-z0-9])"),
+                _re.IGNORECASE | _re.MULTILINE))
             for ent, lab, val in _LABELED_VALUES]
     wanted = set(entities) if entities is not None else None
     spans = []
@@ -526,8 +547,23 @@ def _labeled_value_spans(text, entities):
             continue
         for m in rx.finditer(text):
             v = m.group("v")
+            if ent == "LOCATION":
+                vv = v.strip().lower().rstrip(".")
+                if (vv in ("n/a", "na", "none", "same", "same as above", "tbd")
+                        or _re.match(r"(?:address|city|state|zip|email|phone)\b", vv)
+                        or vv.startswith("[")):
+                    continue
+                spans.append(_Match(ent, m.start("v"), m.end("v"), 0.9))
+                continue
             if "password" in rx.pattern or "user[" in rx.pattern:
-                if v.lower().strip(".,;:") in _CRED_STOP:
+                # "Label: value" / "label is value" is explicit; a bare
+                # "password reset" / "pin joint" is prose unless the next
+                # word looks like a credential (has a digit)
+                explicit = _re.search(r"(?:[:=]|\bis)[ \t]*$",
+                                      text[m.start():m.start("v")], _re.I)
+                if v.lower().strip(".,;:") in _CRED_STOP or v.endswith(":"):
+                    continue
+                if not explicit and not any(c.isdigit() for c in v):
                     continue
                 spans.append(_Match(ent, m.start("v"), m.end("v"), 0.9))
                 continue
@@ -625,6 +661,11 @@ _NAME_PART_STOP = frozenset({
 })
 
 
+_ORG_SUFFIX = _re.compile(
+    r"[ ,]+(?:LLC|L\.L\.C\.|LLP|PLLC|Inc\.?|Incorporated|Corp\.?|Corporation|"
+    r"Ltd\.?|Limited|GmbH|PLC|LP|Co\.?|Company|Group|Holdings)$", _re.I)
+
+
 def _propagation_patterns(per_segment, segments, entities):
     """Build regexes for values/names seen anywhere in the document."""
     exact: dict[str, str] = {}      # normalized value -> entity type
@@ -639,6 +680,13 @@ def _propagation_patterns(per_segment, segments, entities):
             if r.entity_type == "LOCATION" and len(val) < 6:
                 continue
             exact.setdefault(val.lower(), r.entity_type)
+            if r.entity_type == "ORGANIZATION":
+                # "Highspring LLC" also appears as plain "Highspring"
+                core = _ORG_SUFFIX.sub("", val).strip(" ,.")
+                if (core != val and len(core) >= 5
+                        and core.lower() not in _NAME_STOP
+                        and core.lower() not in _NAME_PART_STOP):
+                    exact.setdefault(core.lower(), "ORGANIZATION")
             if r.entity_type == "PERSON":
                 parts = _re.findall(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*", val)
                 if len(parts) >= 2:      # only full names seed part-matching

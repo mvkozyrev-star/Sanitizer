@@ -52,7 +52,7 @@ def test_image_without_ocr_fails_closed(pipeline, tmp_path, monkeypatch):
 def test_filename_pii_never_reaches_workspace(pipeline, tmp_path):
     if not pipeline.analyzer_engine.startswith("presidio"):
         pytest.skip("Presidio/spaCy not installed")
-    src = tmp_path / "Offer Letter - Daniel O'Connor - acct 4455667788.txt"
+    src = tmp_path / "=ESDocID161344633-=Offer Letter - Daniel O'Connor - acct 4455667788.txt"
     src.write_text("Dear Daniel O'Connor, your salary is $130,000.\n",
                    encoding="utf-8")
     rep = pipeline.ingest(src, mode="destructive")
@@ -61,7 +61,7 @@ def test_filename_pii_never_reaches_workspace(pipeline, tmp_path):
     blob += " ".join(f.read_text(encoding="utf-8", errors="ignore").lower()
                      for f in _workspace_files(pipeline)
                      if f.suffix in (".md", ".json"))
-    for secret in ("connor", "daniel", "4455667788"):
+    for secret in ("connor", "daniel", "4455667788", "161344633"):
         assert secret not in blob
 
 

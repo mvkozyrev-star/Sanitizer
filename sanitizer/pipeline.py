@@ -538,6 +538,9 @@ class Pipeline:
                 custom_terms=pol.get("custom_terms") or [],
                 ignore_terms=pol.get("ignore_terms") or [])
             cleaned = re.sub(r"\[X:[A-Z_]+\]", " ", red.text)
+            # ids glued to a word ("ESDocID161344633") have no boundary for
+            # the detector to anchor on — drop any long digit run outright
+            cleaned = re.sub(r"\d{6,}", " ", cleaned)
         except Exception:  # noqa: BLE001 - never leak the name on failure
             return "doc"
         return cleaned.strip() or "doc"

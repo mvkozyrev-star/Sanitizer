@@ -112,13 +112,45 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # filter when that option is on.
     CustomPattern(
         "ID_NUMBER",
-        r"(?<![\w.\-/])\d(?:[ \-]?\d){7,}(?![\w\-/]|\.\d)",
+        # 8+ digits in a row; or hyphen-grouped digits totalling 8+; or
+        # card-style groups of four. Plain space-separated number rows
+        # (table columns, chart axes) are deliberately NOT matched.
+        r"(?<![\w.\-/])(?:\d{8,}"
+        r"|(?=(?:-?\d){8})\d{2,}(?:-\d{2,}){1,5}"
+        r"|\d{4}(?: \d{4}){1,4})(?![\w\-/]|\.\d)",
         0.36,   # just above the threshold: any specific recognizer outranks it
+    ),
+    # long hex strings: document hashes, e-signature envelope ids, GUIDs
+    CustomPattern(
+        "ID_NUMBER",
+        r"(?i)(?<![\w\-])(?=[0-9a-f\-]*\d)(?:[0-9a-f]{24,}"
+        r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![\w\-])",
+        0.6,
+    ),
+    # --- Dates written with spaced separators ("05 / 22 / 2026") ------------
+    # e-signature stamps print dates this way and NER does not read them.
+    CustomPattern(
+        "DATE_TIME",
+        r"(?<![\d/])\d{1,2}\s{1,2}[/\-.]\s{1,2}\d{1,2}\s{1,2}[/\-.]\s{1,2}\d{2,4}(?![\d/])",
+        0.6,
+    ),
+    # --- Company names with a legal suffix ----------------------------------
+    # NER misses a company standing alone on a line (letterhead, signature
+    # block). The suffix is an unambiguous marker.
+    CustomPattern(
+        "ORGANIZATION",
+        # (?-i:…) — Presidio compiles patterns case-insensitively, which
+        # would turn "including but not limited" into a company name.
+        r"(?-i:\b(?:[A-Z][A-Za-z0-9&'’\-]*[ \t]+){1,5}"
+        r"(?:LLC|L\.L\.C\.|LLP|L\.L\.P\.|PLLC|Inc\.?|Incorporated|Corp\.?|"
+        r"Corporation|Ltd\.?|Limited|GmbH|PLC|N\.A\.|LP)"
+        r"(?![A-Za-z]))",
+        0.7,
     ),
     # letter-prefixed IDs: A12345678, AB-1234567
     CustomPattern(
         "ID_NUMBER",
-        r"(?<![\w\-])[A-Z]{1,3}[\- ]?\d{7,}(?![\w\-])",
+        r"(?-i:(?<![\w\-])[A-Z]{1,3}[\- ]?\d{7,}(?![\w\-]))",
         0.36,
     ),
     # --- GPS coordinates -----------------------------------------------------
@@ -126,6 +158,13 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
         "LOCATION",
         r"(?<![\w.])-?\d{1,3}\.\d{3,8}\s*°?\s*[NS]?\s*,\s*-?\d{1,3}\.\d{3,8}\s*°?\s*[EW]?(?![\w.])",
         0.6,
+    ),
+    # --- Suite / apartment / unit lines -------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"\b(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Bldg\.?|Building|Floor|Fl\.?|Room|Rm\.?)"
+        r"[ \t]*#?[ \t]*\d{1,5}[A-Z]?\b",
+        0.5,
     ),
     # --- PO boxes ------------------------------------------------------------
     CustomPattern(
@@ -141,11 +180,11 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # + a known suffix keeps it from eating ordinary "<number> <Words>" text.
     CustomPattern(
         "LOCATION",
-        r"\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z][A-Za-z0-9.'-]*\s+){1,5}"
+        r"(?-i:\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[A-Z][A-Za-z0-9.'-]*\s+){1,5}"
         r"(?:Street|St|Avenue|Ave|Av|Boulevard|Blvd|Road|Rd|Lane|Ln|Drive|Dr|"
         r"Court|Ct|Place|Pl|Way|Circle|Cir|Terrace|Ter|Highway|Hwy|Parkway|Pkwy|"
         r"Trail|Trl|Loop|Pike|Row|Square|Sq)\.?"
-        r"(?:\s+(?:Suite|Ste|Apt|Unit|#)\s*\w+)?\b",
+        r"(?:\s+(?:Suite|Ste|Apt|Unit|#)\s*\w+)?\b)",
         0.6,
     ),
 ]
