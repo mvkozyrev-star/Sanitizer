@@ -300,6 +300,23 @@ class Pipeline:
                                     + ocr_block)
         emit("Drawing text read" if ocr_images_read else "OCR step done", 0.40)
 
+        # Guard: a scanned PDF that yields no readable text must never pass
+        # silently as "0 PII" — that reads as a clean result when in fact the
+        # whole document was lost. Warn loudly and name the likely cause.
+        from .convert.converter import _strip_page_markers
+        if len(_strip_page_markers(markdown)) < 64:
+            if imgs and not do_ocr:
+                warnings.append(
+                    "No readable text was extracted and OCR is DISABLED for "
+                    f"this project, but {len(imgs)} page/image(s) were found — "
+                    "this looks like a scanned document. Enable OCR in Settings "
+                    "and re-sanitize, or its contents will NOT be protected.")
+            elif not markdown.strip():
+                warnings.append(
+                    "No text could be extracted from this document — it may be "
+                    "a scan with no text layer, or empty/corrupt. Nothing was "
+                    "indexed; verify the source before trusting a '0 PII' result.")
+
         # 3) redact text  (0.40 -> 0.85)
         vault = self._get_vault() if mode == "reversible" else None
 

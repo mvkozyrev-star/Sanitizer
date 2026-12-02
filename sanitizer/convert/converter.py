@@ -14,6 +14,7 @@ Image extraction strategy per type:
 """
 from __future__ import annotations
 
+import re
 import shutil
 import zipfile
 from dataclasses import dataclass, field
@@ -135,6 +136,19 @@ def convert_document(source: Path, images_out_dir: Path,
                 warnings.append(
                     f"Image cap reached: only the first {max_images} qualifying "
                     f"images were redacted (raise max_images_per_doc to change).")
+            # Scanned / image-only PDF: no real text AND no extractable page
+            # image. Render the pages so OCR has something to read, otherwise
+            # the document comes out silently empty.
+            if not images and len(_strip_page_markers(markdown)) < 64:
+                rendered = _render_pdf_pages(
+                    source, images_out_dir, max_pages=max_images)
+                if rendered:
+                    images = rendered
+                    warnings.append(
+                        f"Document has no embedded text or images — rendered "
+                        f"{len(rendered)} page(s) to images for OCR (this looks "
+                        f"like a scanned document; OCR must be enabled to read "
+                        f"it).")
         elif ext in ZIP_OFFICE_EXTS:
             images = _extract_zip_media(source, images_out_dir, max_images=max_images)
         elif ext in IMAGE_EXTS:
@@ -359,6 +373,50 @@ def _pdf_text_pdfium(source: Path, on_progress=None) -> tuple[str, list[str]]:
         return "", warnings
 
 
+def _strip_page_markers(md: str) -> str:
+    """Drop the '===== PAGE n =====' citation markers so the remaining text
+    can be measured — a scanned PDF has markers but no actual text."""
+    return re.sub(r"=====\s*PAGE\s+\d+\s*=====", "", md or "").strip()
+
+
+def _render_pdf_pages(source: Path, out_dir: Path, *,
+                      max_pages: int = 200, scale: float = 2.78) -> list[Path]:
+    """Render each PDF page to a PNG for OCR.
+
+    Last-resort path for scanned / image-only PDFs whose pages are not stored
+    as extractable image objects (they may be drawn via content streams or an
+    encoding PDFium won't hand back as a bitmap). scale 2.78 ≈ 200 DPI
+    (72 * 2.78). Without this, a pure scan yields neither text nor images and
+    comes out silently empty.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except Exception:  # noqa: BLE001
+        return []
+    saved: list[Path] = []
+    stem = source.stem
+    try:
+        pdf = pdfium.PdfDocument(str(source))
+        try:
+            n = min(len(pdf), max_pages)
+            for i in range(n):
+                page = pdf[i]
+                try:
+                    pil = page.render(scale=scale).to_pil()
+                    if pil.mode not in ("RGB", "L"):
+                        pil = pil.convert("RGB")
+                    dest = out_dir / f"{stem}_page{i + 1:04d}.png"
+                    pil.save(dest)
+                    saved.append(dest)
+                finally:
+                    page.close()
+        finally:
+            pdf.close()
+    except Exception:  # noqa: BLE001 - rendering must never kill ingest
+        return saved
+    return saved
+
+
 # ----------------------------------------------------------------------
 #  Image extraction
 # ----------------------------------------------------------------------
@@ -397,8 +455,14 @@ def _extract_pdf_images(source: Path, out_dir: Path, *,
                         bpp = m.bits_per_pixel or 0
                     except Exception:  # noqa: BLE001
                         continue
-                    # tiny fragment or 1-bit mask -> cannot carry readable PII
-                    if bpp == 1 or (0 < width < min_dim) or (0 < height < min_dim):
+                    # Tiny fragment -> cannot carry readable text. NOTE: 1-bit
+                    # depth was previously skipped as a "mask", but full-page
+                    # SCANNED documents are almost always 1-bit bilevel (CCITT
+                    # G4 / JBIG2) — that rule silently dropped every page of a
+                    # scanned book, producing an empty document. The size gate
+                    # below still removes stipple tiles and small mask
+                    # fragments regardless of bit depth.
+                    if (0 < width < min_dim) or (0 < height < min_dim):
                         skipped_small += 1
                         continue
                     if len(saved) >= max_images:
