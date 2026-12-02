@@ -486,7 +486,7 @@ _LABELED_VALUES = [
      r"record|national|government|state|federal|tax|voter|military|visa|"
      r"alien|uscis|npi|dea|mrn|ein|vin|esdocid|doc(?:ument)?|user|"
      r"login)[ \t]*(?:id(?:entification)?|no\b\.?|num\b\.?|number|#)"
-     r"|\bmrn|\bein|\bvin|\bnpi|\bid)" + r"[ \t]*(?:no\b\.?|number|#)?[ \t]*[:#=\-]?[ \t]*",
+     r"|\bmrn|\bein|\bvin|\bnpi|\bid)" + r"[ \t]*(?:no\b\.?|number|#)?[ \t]*(?:is\b)?[ \t]*[:#=\-]?[ \t]*",
      r"[A-Z0-9](?:[A-Z0-9]|[\-/.](?=[A-Z0-9])){3,63}"),
     # address form fields: the whole value after the label
     ("LOCATION",
@@ -497,6 +497,9 @@ _LABELED_VALUES = [
     ("LOCATION",
      r"(?:city|town|county|state|province|country)[ \t]*:[ \t]*",
      r"(?-i:[A-Z][A-Za-z.'\-]*(?:[ ][A-Z][A-Za-z.'\-]*){0,3})"),
+    ("LOCATION",
+     r"issued[ \t]+in[ \t]+",
+     r"(?-i:[A-Z]{2})(?![A-Za-z])"),
     # credentials: whatever follows the label, digits or not
     ("API_KEY",
      r"(?:password|passwd|passphrase|passcode|pwd|pin|security[ \t]+"
@@ -516,8 +519,10 @@ _LABELED_VALUES = [
      r"\d{1,2}[/\-]\d{2,4}(?:[/\-]\d{2,4})?"),
     ("DATE_TIME",
      r"(?:d\.?o\.?b\.?|date[ \t]+of[ \t]+birth|birth[ \t]*date|born(?:[ \t]+on)?)"
-     r"[ \t]*[:\-]?[ \t]*",
-     r"(?:\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|[A-Z][a-z]{2,8}\.?[ \t]+\d{1,2},?"
+     r"(?:[ \t]+searched)?[ \t]*[:\-]?[ \t]*",
+     r"(?:\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|"
+     r"[Xx*]{2,4}[/\-.]?\d{1,2}[/\-.]\d{1,2}|\d{1,2}[/\-.]\d{1,2}[/\-.][Xx*]{2,4}|"
+     r"[A-Z][a-z]{2,8}\.?[ \t]+\d{1,2},?"
      r"[ \t]+\d{4}|\d{1,2}[ \t]+[A-Z][a-z]{2,8}\.?,?[ \t]+\d{4})"),
 ]
 _LABELED_COMPILED = None
@@ -757,6 +762,11 @@ def _propagation_patterns(per_segment, segments, entities, known=None):
                                 and p.lower() not in _TITLE_AFTER_COMMA):
                             name_parts.add(p.lower())
     patterns = []
+    # A one-word value that the documents also use in lowercase ("consumer",
+    # "banks") is an ordinary word: only its Capitalized form is spread.
+    lower_words = set()
+    for seg in segments:
+        lower_words.update(_re.findall(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])", seg))
     # longest first so the full value wins over its fragments
     for val in sorted(exact, key=len, reverse=True)[:5000]:
         pat = _re.escape(val).replace(r"\ ", r"\s+")
@@ -764,7 +774,8 @@ def _propagation_patterns(per_segment, segments, entities, known=None):
             pat = r"(?<![A-Za-z0-9])" + pat
         if val[-1].isalnum():
             pat = pat + r"(?![A-Za-z0-9])"
-        patterns.append((exact[val], _re.compile(pat, _re.IGNORECASE), False))
+        patterns.append((exact[val], _re.compile(pat, _re.IGNORECASE),
+                         val in lower_words))
     if name_parts and (entities is None or "PERSON" in entities):
         alt = "|".join(_re.escape(p) for p in
                        sorted(name_parts, key=len, reverse=True)[:5000])
@@ -785,6 +796,29 @@ def _propagated_spans(text, patterns):
                 if not w[0].isupper():
                     continue
             out.append(_Match(ent, m.start(), m.end(), 0.8))
+    return out
+
+
+_HYPHEN_AFTER = _re.compile(r"-[A-Z][A-Za-z]{2,}(?![A-Za-z])")
+_HYPHEN_BEFORE = _re.compile(r"(?<![A-Za-z])[A-Z][A-Za-z]{2,}-$")
+
+
+def _extend_hyphen_places(results, text):
+    """"FL-HILLSBOROUGH": a place written as STATE-COUNTY is one value; a
+    detected half pulls the hyphen-joined half in with it."""
+    out = []
+    for r in results:
+        if r.entity_type == "LOCATION":
+            s, e = r.start, r.end
+            m = _HYPHEN_AFTER.match(text, e)
+            if m:
+                e = m.end()
+            m = _HYPHEN_BEFORE.search(text[max(0, s - 40):s])
+            if m:
+                s = max(0, s - 40) + m.start()
+            if (s, e) != (r.start, r.end):
+                r = _Match("LOCATION", s, e, float(r.score))
+        out.append(r)
     return out
 
 
@@ -965,6 +999,7 @@ def _apply_segment(
     results = list(results)
     if propagation:
         results.extend(_propagated_spans(text, propagation))
+    results = _extend_hyphen_places(results, text)
     # User ignore-list: any detector hit overlapping an ignored word/phrase is
     # dropped (e.g. "John Deere" flagged as PERSON, or a partial hit on just
     # "John" inside it). Explicit always-redact terms below still win, since

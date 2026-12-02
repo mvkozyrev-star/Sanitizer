@@ -89,7 +89,7 @@ class Project:
         return asdict(self)
 
 
-POLICY_VERSION = 2
+POLICY_VERSION = 3
 
 
 def default_policy(cfg: Config) -> dict:
@@ -170,11 +170,16 @@ class ProjectStore:
             # v2 added the generic ID-number recognizer. Existing projects
             # get it switched on once; anything the user unticks afterwards
             # stays unticked.
-            if int(p.policy.get("policy_version") or 1) < 2:
+            if int(p.policy.get("policy_version") or 1) < POLICY_VERSION:
                 ents = list(p.policy.get("entities") or [])
-                if ents and "ID_NUMBER" not in ents:
+                have = int(p.policy.get("policy_version") or 1)
+                if ents and have < 2 and "ID_NUMBER" not in ents:
                     ents.append("ID_NUMBER")
-                    p.policy["entities"] = ents
+                # v3: web addresses carry company names ("acme.example.com")
+                if (ents and "URL" not in ents
+                        and ("ORGANIZATION" in ents or "PERSON" in ents)):
+                    ents.append("URL")
+                p.policy["entities"] = ents
                 p.policy["policy_version"] = POLICY_VERSION
                 changed = True
             for k, v in base.items():

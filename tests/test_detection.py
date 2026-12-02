@@ -239,3 +239,27 @@ def test_known_values_from_other_documents(analyzer):
                       known_values=known)
     assert "Highspring" not in res.text
     assert "usually" in res.text and "Client" in res.text
+
+
+# ---- round 4: background-check report ---------------------------------
+@pytest.mark.parametrize("text,secret", [
+    ("Your confirmation number is 1472620. You may be asked for it.", "1472620"),
+    ("PO Drawer, 123 Main Street, PMB 136\nSpringfield, IL 62704", "PMB 136"),
+    ("Springfield, IL 62704\nPhone: 217-555-0142", "IL"),
+    ("APPLICANT JOHN SMITH DOB XXXX02-02", "02-02"),
+    ("DOB SEARCHED 02-02-XXXX SEARCH SCOPE", "02-02"),
+    ("Note: SSN IS VALID. ISSUED IN ID\n", "IN ID"),
+    ("See https://acme.instascreen.net/is/app/confirmation?guid=1 for details",
+     "instascreen"),
+])
+def test_round4_must_redact(analyzer, text, secret):
+    out = redact_text(text, analyzer, mode="destructive").text
+    assert secret not in out, out
+
+
+def test_common_word_org_not_spread_lowercase(analyzer):
+    text = ("CONSUMER REPORT PROVIDED BY: Consumer Shield Inc.\n"
+            "Hello John Smith, attached is your consumer report. "
+            "A consumer reporting agency may contact banks about a consumer.")
+    out = redact_text(text, analyzer, mode="destructive").text
+    assert "consumer report" in out and "banks" in out, out

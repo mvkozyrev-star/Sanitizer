@@ -162,8 +162,16 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # --- Suite / apartment / unit lines -------------------------------------
     CustomPattern(
         "LOCATION",
-        r"\b(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Bldg\.?|Building|Floor|Fl\.?|Room|Rm\.?)"
+        r"\b(?:Suite|Ste\.?|Apt\.?|Apartment|Unit|Bldg\.?|Building|Floor|Fl\.?|Room|Rm\.?|PMB|Box)"
         r"[ \t]*#?[ \t]*\d{1,5}[A-Z]?\b",
+        0.5,
+    ),
+    # --- two-letter state before a ZIP code ("Atlanta, GA 30301") ------------
+    CustomPattern(
+        "LOCATION",
+        r"(?-i:\b(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|"
+        r"N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY]|PR))"
+        r"(?=,?[ \t]+\d{5}(?:-\d{4})?(?!\d))",
         0.5,
     ),
     # --- PO boxes ------------------------------------------------------------
@@ -231,6 +239,9 @@ ORG_BOILERPLATE: frozenset[str] = frozenset({
     "subsidiaries", "successor", "successors", "assigns", "law", "court",
     "courts", "manager", "management", "human resources", "payroll",
     "usually", "including", "limited",
+    "consumer", "consumers", "compliance", "banks", "bank", "birth", "fair",
+    "records", "no records", "no records found", "social security",
+    "date of birth", "report", "confirmation",
 })
 
 
