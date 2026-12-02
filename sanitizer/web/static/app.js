@@ -269,16 +269,23 @@ function onProjectChanged() {
   state.staged = [];
   state.perFile = {};
   state.perFileModel = {};
-  renderStaged();
-  loadStaged();          // restore this project's previously staged files
-  loadIngested();        // previously ingested files (pruned against disk)
-  loadStats();
-  renderPolicy();
-  fillConnect();
+  // Clear every per-project list SYNCHRONOUSLY first, so the previous
+  // project's files can never linger if an async reload below is slow or
+  // errors out (the bug where a new/other project still showed old files).
+  const _ing = $("#ingestedList"); if (_ing) _ing.innerHTML = "";
+  const _ingW = $("#ingestedWrap"); if (_ingW) _ingW.hidden = true;
+  const _stg = $("#stagedList"); if (_stg) _stg.innerHTML = "";
   const lib = $("#libraryList");
   if (lib) lib.innerHTML = "";
   $("#docDetail").hidden = true;
   $("#searchResults").innerHTML = "";
+  renderStaged();
+  loadStaged();          // restore this project's previously staged files
+  loadIngested();        // previously ingested files (pruned against disk)
+  loadLibrary();         // refresh sanitized-documents list for this project
+  loadStats();
+  renderPolicy();
+  fillConnect();
 }
 
 $("#projSel").addEventListener("change", (e) => {

@@ -111,7 +111,10 @@ code { background: var(--surface2); border: 1px solid var(--line); padding: .08e
 a { color: var(--accent2); }
 
 /* ============ top bar ============ */
-.topbar {
+/* Header hidden per user preference — the project strip is now the top row.
+   Element kept in the DOM so #stats / #editionTag JS writes stay harmless. */
+.topbar { display: none; }
+.topbar--legacy {
   display: flex; justify-content: space-between; align-items: center;
   padding: 14px 24px; background: var(--bg2); border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: 10;
