@@ -9,3 +9,5 @@ vault.key
 vault.db
 *.db
 packaging/out/
+
+Claude outputs/
