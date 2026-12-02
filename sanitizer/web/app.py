@@ -688,7 +688,7 @@ def create_app() -> FastAPI:
         """Previously ingested files; entries whose source file vanished from
         its original location are pruned automatically."""
         pipeline, _ = get_pipeline(pid)
-        return {"files": list(reversed(pipeline.ledger_entries()))}
+        return {"files": list(reversed(pipeline.source_entries()))}
 
     # ---- documents / search / unredact (project-scoped) ---------------
     @app.get("/api/projects/{pid}/documents")

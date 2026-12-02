@@ -303,6 +303,17 @@ class ProjectStore:
                 raise ValueError("Project location must be an absolute path "
                                  "(e.g. C:\\AIWork\\MyProject)")
             root = workspace_root(root)
+            with self._lock:
+                for other in self._projects.values():
+                    try:
+                        same = Path(other.data_dir).resolve() == root.resolve()
+                    except OSError:
+                        same = False
+                    if same:
+                        raise ValueError(
+                            f'This folder already belongs to the project '
+                            f'"{other.name}". Select that project instead of '
+                            f'creating a new one.')
         else:
             root = self.cfg.data_dir / "projects" / _slug(name)
         pol = default_policy(self.cfg)

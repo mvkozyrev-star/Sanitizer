@@ -275,6 +275,7 @@ function onProjectChanged() {
   const _ing = $("#ingestedList"); if (_ing) _ing.innerHTML = "";
   const _ingW = $("#ingestedWrap"); if (_ingW) _ingW.hidden = true;
   const _stg = $("#stagedList"); if (_stg) _stg.innerHTML = "";
+  if (!activePoll) { const _q = $("#ingestQueue"); if (_q) _q.innerHTML = ""; }
   const lib = $("#libraryList");
   if (lib) lib.innerHTML = "";
   $("#docDetail").hidden = true;
@@ -748,13 +749,21 @@ async function loadIngested() {
       // "Customize" re-processes with different settings. Always available —
       // it re-stages from the raw copy Sanitizer kept at ingest time, so it
       // works for browser-uploaded files too (which have no disk path).
-      const customBtn = f.doc_uid
+      const canRe = f.doc_uid && f.can_reprocess !== false;
+      const againBtn = canRe
+        ? `<button class="link" data-reprocess="${esc(f.doc_uid)}" title="Sanitize this file again now, with the project's current policy. Replaces the current sanitized copy.">Process again</button>`
+        : "";
+      const customBtn = canRe
         ? `<button class="link" data-recustom="${esc(f.doc_uid)}" title="Re-process this file with different settings">Customize</button>`
         : "";
+      let state_ = "";
+      if (f.adopted) state_ = `<span class="badge" title="Found in this folder. The original file is not stored in this project, so it can't be processed again here.">sanitized copy only</span>`;
+      else if (f.has_sanitized === false) state_ = `<span class="badge" title="The sanitized copy was deleted. Use Process again to recreate it.">not sanitized</span>`;
       return `<div class="srow"><div class="srow-head">
-        <div><strong>${esc(f.source_name)}</strong>${origin}</div>
+        <div><strong>${esc(f.source_name)}</strong> ${state_}${origin}</div>
         <div class="rowtools">
           <span class="muted small">${esc(f.ingested_at || "")}</span>
+          ${againBtn}
           ${customBtn}
           <button class="link danger" data-rmdoc="${esc(f.doc_uid || "")}">Remove</button>
         </div>
@@ -767,8 +776,33 @@ async function loadIngested() {
       try {
         await jfetch(`/api/projects/${pid}/documents/${uid}`, { method: "DELETE" });
         toast("Removed from project — the original file on disk is untouched.");
-        loadIngested(); loadStats();
+        loadIngested(); loadStats(); loadLibrary();
       } catch (e) { toast("Remove failed: " + e.message); b.disabled = false; }
+    }));
+    // Process again: one click. Re-stages the stored original and starts
+    // processing it straight away with the project's current policy.
+    $$("#ingestedList [data-reprocess]").forEach((b) => b.addEventListener("click", async () => {
+      const uid = b.dataset.reprocess;
+      if (!uid) return;
+      if (activePoll) { toast("Processing is already running — wait for it to finish."); return; }
+      b.disabled = true;
+      try {
+        const data = await jfetch(
+          `/api/projects/${pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
+        const staged = data.staged || [];
+        if (!staged.length) throw new Error("no stored copy of the original");
+        const job = await jfetch(`/api/projects/${pid}/process`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: staged.map((s) => ({ stage_id: s.stage_id })), mode: selectedMode() }),
+        });
+        toast("Processing again with the current project policy…");
+        startProgress(job.job_id);
+      } catch (e) {
+        toast("Couldn't process again: " + e.message);
+        b.disabled = false;
+        loadStaged();
+      }
     }));
     // Customize an already-processed file: re-stage its original and open the
     // per-file panel. Re-processing produces the same doc id (hash of the
@@ -976,7 +1010,7 @@ function startProgress(jobId) {
     let s;
     try { s = await jfetch("/api/ingest/status/" + jobId); } catch (e) { return; }
     renderProgress(s, seen);
-    if (s.done) { clearInterval(activePoll); activePoll = null; loadStats(); loadIngested(); }
+    if (s.done) { clearInterval(activePoll); activePoll = null; loadStats(); loadIngested(); loadLibrary(); }
   };
   activePoll = setInterval(tick, 400);
   tick();
@@ -1046,7 +1080,7 @@ async function loadLibrary() {
   $$("#libraryList [data-del]").forEach((b) =>
     b.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm("Delete the sanitized copy and re-queue the original for processing?\n\nThe sanitized output is removed and the original is put back under “Ready to process”, so you can re-run it (with different settings if you like). The original stays attached to this project either way.")) return;
+      if (!confirm("Delete this sanitized copy?\n\nIf this project holds the original, it is put back under “Ready to process” so you can run it again (with different settings if you like). If the project only has the sanitized copy, it is simply deleted.")) return;
       const uid = b.dataset.del;
       await jfetch(`/api/projects/${state.pid}/documents/` + encodeURIComponent(uid) + "?keep_original=true", { method: "DELETE" });
       $("#docDetail").hidden = true;
@@ -1065,7 +1099,7 @@ async function loadLibrary() {
         toast("Sanitized copy deleted — original moved to “Ready to process”. Adjust settings, then Start processing.", 6000);
         switchTab("ingest");
       } else {
-        toast("Sanitized copy deleted — original kept under Documents (use Customize there to re-process).");
+        toast("Sanitized copy deleted. No original is stored in this project, so it can't be processed again here — add the source file again if you need it.", 7000);
       }
       loadLibrary(); loadStats(); loadIngested();
     }));
@@ -1190,7 +1224,9 @@ window.addEventListener("beforeunload", (e) => {
 (async function init() {
   await loadCatalog();
   await loadConfig();
-  await loadProjects(false);
+  // keep a project the user already picked or created while the app was
+  // still starting up (the detector can take a few seconds to load)
+  await loadProjects(true);
   launchUpdateCheck();   // respects the Settings → updates preference
 })();
 

@@ -108,3 +108,24 @@ def test_existing_workspace_is_recognised(tmp_path):
         assert not (ws / "sanitized" / "sanitized").exists()
     finally:
         p.close()
+
+
+def test_documents_tab_entries_and_duplicate_folder(tmp_path, monkeypatch):
+    from sanitizer.projects import ProjectStore
+    cfg = load_config()
+    proj = Project(id="s", name="S", data_dir=str(tmp_path / "ws"),
+                   policy=default_policy(cfg),
+                   private_dir=str(tmp_path / "private"))
+    proj.policy["semantic_index"] = False
+    p = Pipeline(cfg, project=proj)
+    try:
+        src = tmp_path / "note.txt"
+        src.write_text("Meeting notes about the pump schedule.\n", encoding="utf-8")
+        rep = p.ingest(src, mode="destructive")
+        e = [x for x in p.source_entries() if x["doc_uid"] == rep.doc_uid][0]
+        assert e["has_sanitized"] and e["can_reprocess"] and not e.get("adopted")
+        p.delete_sanitized(rep.doc_uid)
+        e = [x for x in p.source_entries() if x["doc_uid"] == rep.doc_uid][0]
+        assert not e["has_sanitized"] and e["can_reprocess"]
+    finally:
+        p.close()

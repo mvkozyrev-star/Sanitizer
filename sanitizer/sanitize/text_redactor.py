@@ -198,8 +198,8 @@ def _person_plausible(text: str, start: int, end: int) -> bool:
         return False
     if tok.isupper() and len(tok) <= 4:
         return False
-    if tok.lower() in _PERSON_STOPWORDS:
-        return False
+    if tok.lower() in _PERSON_STOPWORDS or tok.lower() in _NAME_STOP:
+        return False        # build verb, or a form label ("Email", "Phone")
     from .entities import is_org_boilerplate
     if is_org_boilerplate(tok):      # "Client", "Addendum", "Services" …
         return False
@@ -631,6 +631,9 @@ def _tidy(results, text):
                 ls += 1
             while le > ls and text[le - 1].isspace():
                 le -= 1
+            if (r.entity_type == "PERSON" and le > ls and
+                    text[ls:le].strip(" .:;,-").lower() in _NAME_STOP):
+                continue    # a stray form label ("Email"), not a person
             if le > ls:
                 out.append(_Match(r.entity_type, ls, le, float(r.score)))
     return out
@@ -710,7 +713,12 @@ _ORG_SUFFIX = _re.compile(
     r"Ltd\.?|Limited|GmbH|PLC|LP|Co\.?|Company|Group|Holdings)$", _re.I)
 
 
-_LOWER_WORD = _re.compile(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])")
+# A lowercase word counts only as running text: never a piece of an email
+# address, web address, file name or identifier ("john.whitfield@x.com" must
+# not make "John Whitfield" look like ordinary vocabulary).
+_LOWER_WORD = _re.compile(
+    r"(?<![A-Za-z0-9@._\-/\\])[a-z]{3,}"
+    r"(?![A-Za-z0-9@_\-/\\]|\.[A-Za-z0-9])")
 _GLUE_WORDS = frozenset({
     "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or",
     "per", "the", "to", "with", "all", "new", "no", "not",

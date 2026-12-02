@@ -756,6 +756,35 @@ class Pipeline:
             self._ledger_save(kept)
         return kept
 
+    def source_entries(self) -> list[dict]:
+        """Everything the Documents tab lists: ingested sources (ledger) with
+        their current state, plus sanitized documents that exist in the
+        workspace without an original in this project (an existing folder
+        that was added as a project)."""
+        docs = {d["doc_uid"]: d for d in self._index.list_documents()}
+        out, seen = [], set()
+        for e in self.ledger_entries():
+            e = dict(e)
+            uid = e.get("doc_uid") or ""
+            seen.add(uid)
+            raw = self.raw_dir / uid
+            e["has_sanitized"] = uid in docs
+            e["can_reprocess"] = bool(uid) and raw.is_dir() and any(
+                f.is_file() for f in raw.iterdir())
+            out.append(e)
+        for uid, d in docs.items():
+            if uid in seen:
+                continue
+            raw = self.raw_dir / uid
+            out.append({
+                "doc_uid": uid, "source_name": d.get("source_name") or uid,
+                "source_path": None, "ingested_at": "",
+                "has_sanitized": True, "adopted": True,
+                "can_reprocess": raw.is_dir() and any(
+                    f.is_file() for f in raw.iterdir()),
+            })
+        return out
+
     def delete_document(self, doc_uid: str) -> bool:
         """Remove a document everywhere it might live. Idempotent: succeeds if
         it removed ANYTHING (sanitized/raw files, the ledger entry, or the

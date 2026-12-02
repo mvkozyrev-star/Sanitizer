@@ -356,3 +356,16 @@ def test_technical_noise_filter_units():
     kept = {text[r.start:r.end]
             for r in _drop_technical_noise(hits, text, {"analog"})}
     assert kept == {"Sarah Dunmore", "KOZYREV"}, kept
+
+
+def test_email_does_not_make_the_name_ordinary(analyzer):
+    """Found in the GUI run: 'john.whitfield@…' made "John Whitfield" look
+    like ordinary lowercase vocabulary, so the name stayed readable."""
+    text = ("Offer letter for John Whitfield.\n"
+            "Email: john.whitfield@example.com  Phone: (910) 555-0188\n"
+            "Salary: $130,000 per year. Employer: Harlow Engineering Group, Inc.\n")
+    for preserve in (True, False):
+        out = redact_text(text, analyzer, mode="destructive",
+                          preserve_engineering=preserve).text
+        assert "Whitfield" not in out and "John" not in out, out
+        assert "Email:" in out, out
