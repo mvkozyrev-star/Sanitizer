@@ -20,6 +20,9 @@ param(
     [string]$StoreId = ""
 )
 $ErrorActionPreference = "Stop"
+# A package that goes to other machines (Store or installer) must carry
+# everything: nothing may be left to download after it is installed.
+$Strict = $Msix -or $Inno
 $Root = Split-Path $PSScriptRoot -Parent           # C:\Sanitizer
 $Out  = Join-Path $PSScriptRoot "out"
 $Pkg  = Join-Path $Out "pkg"
@@ -79,6 +82,24 @@ Expand-Archive $EmbedZip -DestinationPath "$Pkg\python" -Force
 $Pth = Get-ChildItem "$Pkg\python\python*._pth" | Select-Object -First 1
 @("python$(($PyVer -split '\.')[0..1] -join '').zip", ".", "Lib", "Lib\site-packages", "import site") |
     Set-Content $Pth.FullName
+
+# Visual C++ runtime, app-local. onnxruntime, OpenCV and other native parts
+# need msvcp140*.dll / vcruntime140*.dll; a clean Windows may not have the
+# VC++ Redistributable, and the app must not ask for a download later.
+$VcNames = @("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+             "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+             "concrt140.dll", "vcomp140.dll")
+$VcMissing = @()
+foreach ($n in $VcNames) {
+    $src = Join-Path "$env:WINDIR\System32" $n
+    if (Test-Path $src) { Copy-Item $src "$Pkg\python" -Force }
+    elseif (-not (Test-Path (Join-Path "$Pkg\python" $n))) { $VcMissing += $n }
+}
+$VcNeeded = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") | Where-Object { $VcMissing -contains $_ }
+if ($VcNeeded) {
+    $msg = "Visual C++ runtime files not found on this PC: $($VcNeeded -join ', '). Install the Microsoft Visual C++ Redistributable (x64) and build again."
+    if ($Strict) { throw $msg } else { Write-Host "WARNING: $msg" -ForegroundColor Yellow }
+} else { Write-Host "Bundled Visual C++ runtime" }
 
 # make sure the venv really holds everything the app loads (some parts, like
 # semantic search, are imported lazily and were easy to miss)
@@ -207,6 +228,8 @@ $Tess = Join-Path $Root "tesseract"
 if (Test-Path (Join-Path $Tess "tesseract.exe")) {
     Copy-Item $Tess "$Pkg\app\tesseract" -Recurse -Force
     Write-Host "Bundled Tesseract engine"
+} elseif ($Strict) {
+    throw "Tesseract engine not found at $Tess - the package must include it (tesseract.exe, its DLLs and tessdata\eng.traineddata)."
 } else {
     Write-Host "WARNING: Tesseract engine not found at $Tess - OCR will fall back to RapidOCR until it's added" -ForegroundColor Yellow
 }
@@ -241,9 +264,9 @@ if ($BgeOk) {
     New-Item -Force -ItemType Directory "$Pkg\app\models" | Out-Null
     Copy-Item $Bge "$Pkg\app\models\bge-small-en-v1.5" -Recurse -Force
     Write-Host "Bundled semantic model"
-} elseif ($Msix) {
-    # a Store package must work offline out of the box
-    throw "Semantic model missing at $Bge and could not be downloaded - the Store package must include it. Check the internet connection and run the build again."
+} elseif ($Strict) {
+    # a Store package or installer must work offline out of the box
+    throw "Semantic model missing at $Bge and could not be downloaded - the package must include it. Check the internet connection and run the build again."
 } else {
     Write-Host "WARNING: semantic model not found at $Bge - package will download it on first use" -ForegroundColor Yellow
 }
@@ -252,7 +275,7 @@ if ($BgeOk) {
 # package that is missing something fails here instead of on the user's PC
 Write-Host "Running package self-test"
 $env:SANITIZER_HOME = Join-Path $Out "selftest-home"
-& "$Pkg\python\python.exe" (Join-Path $PSScriptRoot "selftest.py") "$Pkg\app" $(if ($Msix) { "--strict" })
+& "$Pkg\python\python.exe" (Join-Path $PSScriptRoot "selftest.py") "$Pkg\app" $(if ($Strict) { "--strict" })
 $SelfTest = $LASTEXITCODE
 Remove-Item Env:\SANITIZER_HOME
 foreach ($junk in @("$Pkg\app\data", "$Pkg\app\private", "$Out\selftest-home")) {

@@ -1,0 +1,1 @@
+Marks a copy installed by the Sanitizer installer: user data lives in %LOCALAPPDATA%\Sanitizer, not next to the program.

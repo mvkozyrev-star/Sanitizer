@@ -102,7 +102,11 @@ begin
       try
         DownloadPage.Download;
       except
-        ; // offline or blocked - continue; the app will explain on first run
+        // offline or blocked - setup continues, but say so now instead of
+        // leaving it to a surprise on first start
+        MsgBox('Sanitizer needs the Microsoft Edge WebView2 Runtime, which is not on this PC and could not be downloaded now.' + #13#10#13#10 +
+               'Setup will continue. Before starting Sanitizer, connect to the internet and run this installer again, or install the WebView2 Runtime from Microsoft.',
+               mbInformation, MB_OK);
       end;
     finally
       DownloadPage.Hide;
