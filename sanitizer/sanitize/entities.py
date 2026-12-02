@@ -104,6 +104,35 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
     # trailing sentence period ("27127.") is still a ZIP; a trailing ".digit"
     # or "-digit" means it's part of a larger number.
     CustomPattern("US_ZIP", r"(?<![\d\-.])\d{5}(?![\d\-])(?!\.\d)", 0.4),
+    # --- Long bare numbers / identifiers -----------------------------------
+    # Account, licence, policy, case and member numbers rarely carry a shape
+    # a specific recognizer knows. Any run of 8+ digits (optionally grouped
+    # with spaces/hyphens) that no better recognizer claimed is treated as an
+    # identifier. Engineering drawing/part numbers are spared by the preserve
+    # filter when that option is on.
+    CustomPattern(
+        "ID_NUMBER",
+        r"(?<![\w.\-/])\d(?:[ \-]?\d){7,}(?![\w\-/]|\.\d)",
+        0.36,   # just above the threshold: any specific recognizer outranks it
+    ),
+    # letter-prefixed IDs: A12345678, AB-1234567
+    CustomPattern(
+        "ID_NUMBER",
+        r"(?<![\w\-])[A-Z]{1,3}[\- ]?\d{7,}(?![\w\-])",
+        0.36,
+    ),
+    # --- GPS coordinates -----------------------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"(?<![\w.])-?\d{1,3}\.\d{3,8}\s*°?\s*[NS]?\s*,\s*-?\d{1,3}\.\d{3,8}\s*°?\s*[EW]?(?![\w.])",
+        0.6,
+    ),
+    # --- PO boxes ------------------------------------------------------------
+    CustomPattern(
+        "LOCATION",
+        r"(?i)\bP\.?\s?O\.?\s?Box\s+\d{1,7}\b",
+        0.7,
+    ),
     # --- Street addresses ---------------------------------------------------
     # Tagged LOCATION so it tokenizes with the rest of the address and is on
     # by default. Catches "280 Alexander Preston Ln" as ONE span — the leading
@@ -214,7 +243,7 @@ def compiled(patterns: list[CustomPattern]) -> list[tuple[CustomPattern, re.Patt
 PRESERVE_ENGINEERING_PATTERNS: list[str] = [
     # standards references: ASTM A529, ANSI B16.1, NFPA 70, ANSI/AWWA C550...
     r"(?:ASTM|ANSI|AWWA|NEMA|NFPA|IEEE|ASME|AISC|ACI|ISO|IEC|UL|CSA|OSHA|"
-    r"ASHRAE|AASHTO|SSPC|API|AGMA|HI|ANS)(?:/[A-Z]+)?[\s\-]?[A-Z]?\d[\w\.\-/]*",
+    r"ASHRAE|AASHTO|SSPC|API|AGMA|HI|ANS)(?:/[A-Z]+)?(?:\s+[A-Z]{1,5})?[\s\-]?[A-Z]?\d[\w\.\-/]*",
     # bare standards-body names (NER tags these ORGANIZATION when the
     # organization checkbox is on; they are never sensitive)
     r"(?:ASTM|ANSI|AWWA|NEMA|NFPA|IEEE|ASME|AISC|ACI|ISO|IEC|UL|CSA|OSHA|"
@@ -253,6 +282,7 @@ ENTITY_CATALOG: list[dict] = [
     {"key": "US_PASSPORT",       "label": "US passport numbers",         "group": "Identity"},
     {"key": "US_DRIVER_LICENSE", "label": "US driver's licenses",        "group": "Identity"},
     {"key": "MEDICAL_LICENSE",   "label": "Medical license numbers",     "group": "Identity"},
+    {"key": "ID_NUMBER",         "label": "Other ID / account numbers — employee, member, policy, case and any long number", "group": "Identity"},
     {"key": "EMAIL_ADDRESS",     "label": "Email addresses",             "group": "Contact"},
     {"key": "PHONE_NUMBER",      "label": "Phone numbers",               "group": "Contact"},
     {"key": "LOCATION",          "label": "Locations / addresses",       "group": "Contact"},

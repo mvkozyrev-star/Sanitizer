@@ -1,0 +1,74 @@
+"""Pipeline-level guarantees: fail closed, and no source-name leaks."""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sanitizer.config import load_config  # noqa: E402
+from sanitizer.pipeline import Pipeline, UnreadableDocument  # noqa: E402
+from sanitizer.projects import Project, default_policy  # noqa: E402
+
+
+@pytest.fixture()
+def pipeline(tmp_path):
+    cfg = load_config()
+    proj = Project(id="t", name="T", data_dir=str(tmp_path / "ws"),
+                   policy=default_policy(cfg),
+                   private_dir=str(tmp_path / "private"))
+    proj.policy["semantic_index"] = False
+    p = Pipeline(cfg, project=proj)
+    yield p
+    p.close()
+
+
+def _workspace_files(p):
+    return [f for f in Path(p.data_root).rglob("*") if f.is_file()]
+
+
+def test_unreadable_document_fails_closed(pipeline, tmp_path):
+    src = tmp_path / "empty.txt"
+    src.write_text("   \n", encoding="utf-8")
+    with pytest.raises(UnreadableDocument):
+        pipeline.ingest(src, mode="destructive")
+    assert pipeline.list_documents() == []
+    assert not any(f.suffix == ".md" and "sanitized" in f.parts
+                   for f in _workspace_files(pipeline))
+
+
+def test_image_without_ocr_fails_closed(pipeline, tmp_path, monkeypatch):
+    from PIL import Image
+    src = tmp_path / "scan.png"
+    Image.new("RGB", (200, 200), "white").save(src)
+    monkeypatch.setattr("sanitizer.pipeline.get_ocr", lambda: (None, None))
+    monkeypatch.setattr("sanitizer.convert.converter._ocr_image",
+                        lambda p: "")
+    with pytest.raises(UnreadableDocument):
+        pipeline.ingest(src, mode="destructive")
+    assert pipeline.list_documents() == []
+
+
+def test_filename_pii_never_reaches_workspace(pipeline, tmp_path):
+    if not pipeline.analyzer_engine.startswith("presidio"):
+        pytest.skip("Presidio/spaCy not installed")
+    src = tmp_path / "Offer Letter - Daniel O'Connor - acct 4455667788.txt"
+    src.write_text("Dear Daniel O'Connor, your salary is $130,000.\n",
+                   encoding="utf-8")
+    rep = pipeline.ingest(src, mode="destructive")
+    assert "offer-letter" in rep.doc_uid
+    blob = " ".join(str(f).lower() for f in _workspace_files(pipeline))
+    blob += " ".join(f.read_text(encoding="utf-8", errors="ignore").lower()
+                     for f in _workspace_files(pipeline)
+                     if f.suffix in (".md", ".json"))
+    for secret in ("connor", "daniel", "4455667788"):
+        assert secret not in blob
+
+
+def test_reprocessing_replaces_instead_of_duplicating(pipeline, tmp_path):
+    src = tmp_path / "notes.txt"
+    src.write_text("Call 415-555-2671 about the invoice.\n", encoding="utf-8")
+    pipeline.ingest(src, mode="destructive")
+    pipeline.policy["anonymize_filenames"] = True
+    pipeline.ingest(src, mode="destructive")
+    assert len(pipeline.list_documents()) == 1

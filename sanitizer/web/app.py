@@ -630,16 +630,13 @@ def create_app() -> FastAPI:
                         )
                     jobs.add_report(job_id, rep.to_dict())
                     jobs.set_progress(job_id, idx, fname, "Done", 1.0)
+                    # remove the staged copy (whole <staging>/<sid> dir) only
+                    # once the file is safely processed; a failed file stays
+                    # under "Ready to process" so it can be retried
+                    shutil.rmtree(Path(it["path"]).parent, ignore_errors=True)
                 except Exception as e:  # noqa: BLE001
                     jobs.add_error(job_id, fname, str(e))
                     jobs.set_progress(job_id, idx, fname, "Failed", 1.0)
-                finally:
-                    # remove the staged copy (whole <staging>/<sid> dir)
-                    try:
-                        shutil.rmtree(Path(it["path"]).parent,
-                                      ignore_errors=True)
-                    except Exception:  # noqa: BLE001
-                        pass
         finally:
             jobs.finish(job_id)
 
@@ -665,7 +662,8 @@ def create_app() -> FastAPI:
                     "path": Path(st["path"]),
                     "filename": st["filename"],
                     # request overrides win; else the persisted .policy.json
-                    "entities": ri.get("entities") or st.get("entities"),
+                    "entities": (ri["entities"] if ri.get("entities") is not None
+                                 else st.get("entities")),
                     "model": ri.get("model") or st.get("model"),
                     "source_path": st.get("source_path"),
                 })

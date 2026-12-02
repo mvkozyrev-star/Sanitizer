@@ -89,6 +89,9 @@ class Project:
         return asdict(self)
 
 
+POLICY_VERSION = 2
+
+
 def default_policy(cfg: Config) -> dict:
     rc = cfg.redaction
     return {
@@ -112,6 +115,9 @@ def default_policy(cfg: Config) -> dict:
         # case-insensitively on word boundaries, so "ACME" in prose is caught
         # but the tag ACME_BLOWER_POS_ALT is left intact.
         "custom_terms": [],
+        # bumped when new protections are added, so existing projects pick
+        # them up once (see ProjectStore._upgrade_policy)
+        "policy_version": POLICY_VERSION,
         # words/phrases that are NEVER redacted (vendor names, product lines
         # the detector mistakes for people/places). Same matching rules.
         # If a term appears in both lists, always-redact wins.
@@ -161,6 +167,16 @@ class ProjectStore:
         base = default_policy(self.cfg)
         changed = False
         for p in self._projects.values():
+            # v2 added the generic ID-number recognizer. Existing projects
+            # get it switched on once; anything the user unticks afterwards
+            # stays unticked.
+            if int(p.policy.get("policy_version") or 1) < 2:
+                ents = list(p.policy.get("entities") or [])
+                if ents and "ID_NUMBER" not in ents:
+                    ents.append("ID_NUMBER")
+                    p.policy["entities"] = ents
+                p.policy["policy_version"] = POLICY_VERSION
+                changed = True
             for k, v in base.items():
                 if k not in p.policy:
                     p.policy[k] = v

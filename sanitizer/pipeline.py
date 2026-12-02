@@ -60,6 +60,11 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+class UnreadableDocument(RuntimeError):
+    """The document's content could not be read, so it cannot be vouched for
+    as sanitized. Ingest stops instead of indexing an unchecked document."""
+
+
 @dataclass
 class IngestReport:
     doc_uid: str
@@ -211,8 +216,20 @@ class Pipeline:
             base = f"doc-{sha[:12]}"
             doc_uid = base
         else:
-            base = _slug(source.stem)
+            # File names routinely carry the very data being protected
+            # ("Offer Letter - Jane Roe.pdf", "Claim 4455667788.pdf"), and
+            # the name becomes a folder and file name inside the AI-visible
+            # workspace — so it goes through the same detector first.
+            base = _slug(self._safe_stem(source.stem, analyzer, entities,
+                                         threshold, pol))
             doc_uid = f"{base}-{sha[:8]}"
+
+        # The same file processed earlier under a different id (the naming
+        # rule or the anonymize option changed): replace it, don't duplicate.
+        for old in self._ledger_load():
+            if old.get("sha256") == sha and old.get("doc_uid") not in (
+                    None, doc_uid):
+                self.delete_document(old["doc_uid"])
 
         raw_doc_dir = self.raw_dir / doc_uid
         raw_img_dir = raw_doc_dir / "images"
@@ -300,22 +317,32 @@ class Pipeline:
                                     + ocr_block)
         emit("Drawing text read" if ocr_images_read else "OCR step done", 0.40)
 
-        # Guard: a scanned PDF that yields no readable text must never pass
-        # silently as "0 PII" — that reads as a clean result when in fact the
-        # whole document was lost. Warn loudly and name the likely cause.
+        # Guard (fail closed): a document whose text could not be read must
+        # never be published as a clean "0 PII" result — nothing in it was
+        # actually checked. Stop this file with an explicit error instead of
+        # writing an empty "sanitized" artifact into the AI-visible workspace.
         from .convert.converter import _strip_page_markers
-        if len(_strip_page_markers(markdown)) < 64:
+        if len(_strip_page_markers(markdown)) < 16:
+            self._discard_outputs(doc_uid)
             if imgs and not do_ocr:
-                warnings.append(
-                    "No readable text was extracted and OCR is DISABLED for "
-                    f"this project, but {len(imgs)} page/image(s) were found — "
-                    "this looks like a scanned document. Enable OCR in Settings "
-                    "and re-sanitize, or its contents will NOT be protected.")
-            elif not markdown.strip():
-                warnings.append(
-                    "No text could be extracted from this document — it may be "
-                    "a scan with no text layer, or empty/corrupt. Nothing was "
-                    "indexed; verify the source before trusting a '0 PII' result.")
+                raise UnreadableDocument(
+                    f"No readable text, and OCR is turned off for this "
+                    f"project ({len(imgs)} page/image(s) found — this looks "
+                    f"like a scan). Turn on OCR in the policy and process it "
+                    f"again. Nothing was added to the workspace.")
+            if imgs:
+                raise UnreadableDocument(
+                    f"No readable text could be extracted from "
+                    f"{len(imgs)} page/image(s)"
+                    + ("" if ocr_engine else
+                       " because no OCR engine is available (install "
+                       "Tesseract)")
+                    + ". The document was NOT sanitized and nothing was "
+                      "added to the workspace.")
+            raise UnreadableDocument(
+                "No text could be extracted from this document (empty, "
+                "corrupt, or an unsupported format). Nothing was added to "
+                "the workspace.")
 
         # 3) redact text  (0.40 -> 0.85)
         vault = self._get_vault() if mode == "reversible" else None
@@ -357,7 +384,8 @@ class Pipeline:
                 for i, img in enumerate(imgs):
                     emit(f"Scrubbing images — {i + 1}/{n_img}",
                          0.85 + 0.10 * (i / max(1, n_img)))
-                    dst = san_img_dir / (Path(img).stem + ".png")
+                    # numbered, never the source-derived image file name
+                    dst = san_img_dir / f"image-{i + 1:04d}.png"
                     res = redact_image(img, dst, entities=entities,
                                        score_threshold=threshold)
                     rel = res.output_path.relative_to(self.data_root).as_posix()
@@ -496,6 +524,35 @@ class Pipeline:
         )
 
     # ------------------------------------------------------------------
+    def _safe_stem(self, stem: str, analyzer, entities, threshold,
+                   pol) -> str:
+        """The file name with anything the policy would redact removed."""
+        text = re.sub(r"[_\-=+.]+", " ", stem).strip()
+        if not text:
+            return "doc"
+        try:
+            red = redact_text(
+                text, analyzer, entities=entities, score_threshold=threshold,
+                mode="destructive", destructive_marker="X", vault=None,
+                preserve_engineering=False,
+                custom_terms=pol.get("custom_terms") or [],
+                ignore_terms=pol.get("ignore_terms") or [])
+            cleaned = re.sub(r"\[X:[A-Z_]+\]", " ", red.text)
+        except Exception:  # noqa: BLE001 - never leak the name on failure
+            return "doc"
+        return cleaned.strip() or "doc"
+
+    def _discard_outputs(self, doc_uid: str) -> None:
+        """Remove the AI-visible folder of a document that failed ingest (the
+        private raw copy is kept so it can be re-processed)."""
+        d = self.sanitized_dir / doc_uid
+        try:
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+            self._index.delete_document(doc_uid)
+        except Exception:  # noqa: BLE001
+            pass
+
     def search(self, query: str, limit: int = 10):
         return self._index.search(query, limit)
 

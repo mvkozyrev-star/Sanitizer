@@ -1,0 +1,196 @@
+"""Regression suite for the REAL detector (Presidio + spaCy).
+
+Every case here was a reproduced leak or false positive. MUST_REDACT values
+may never survive in the output; MUST_KEEP text must stay readable. Skipped
+when Presidio / a spaCy model isn't installed (the regex-fallback machinery is
+covered by test_sanitize.py).
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sanitizer.config import DEFAULTS  # noqa: E402
+from sanitizer.sanitize import redact_text  # noqa: E402
+from sanitizer.sanitize.analyzer import get_analyzer  # noqa: E402
+from sanitizer.sanitize.text_redactor import _Match, _resolve_overlaps  # noqa: E402
+
+ENTITIES = list(DEFAULTS["redaction"]["entities"])
+
+
+@pytest.fixture(scope="module")
+def analyzer():
+    an = get_analyzer()
+    if not an.engine_name.startswith("presidio"):
+        pytest.skip("Presidio/spaCy not installed")
+    return an
+
+
+def run(analyzer, text, entities=None, **kw):
+    return redact_text(text, analyzer,
+                       entities=ENTITIES if entities is None else entities,
+                       mode="destructive", **kw)
+
+
+MUST_REDACT = [
+    # labelled identifiers Presidio scores below the threshold
+    ("Driver's License: NC 000123456789", ["000123456789"]),
+    ("DL# 4471-2290-11", ["4471-2290-11"]),
+    ("Passport 512345678", ["512345678"]),
+    ("Passport No.: A1234567", ["A1234567"]),
+    ("Bank routing 053000196 account 000123456789",
+     ["053000196", "000123456789"]),
+    ("CONFIDENTIAL - ACCOUNT 4455667788", ["4455667788"]),
+    ("Employee ID: 44871", ["44871"]),
+    ("Policy No. HX-2291-77", ["HX-2291-77"]),
+    ("Member # 8840217", ["8840217"]),
+    ("SSN: XXX-XX-9087", ["9087"]),
+    ("my ssn is 512 44 9087", ["512 44 9087"]),
+    ("DOB 04/12/1981", ["04/12/1981"]),
+    ("Date of Birth: January 5, 1980", ["January 5, 1980"]),
+    ("Card 4111 1111 1111 1111 exp 04/27", ["4111 1111 1111 1111", "04/27"]),
+    ("Claim reference 20261104558871 was filed.", ["20261104558871"]),
+    ("Username psandoval92 password: Tr0ub4dor&3",
+     ["psandoval92", "Tr0ub4dor&3"]),
+    ("Invoice INV-2026-00417 is overdue", ["INV-2026-00417"]),
+    ("Medical record number MRN 00448217", ["00448217"]),
+    ("Insurance Member ID W123456789", ["W123456789"]),
+    ("Tax ID 56-1234567", ["56-1234567"]),
+    ("VIN 1HGCM82633A004352", ["1HGCM82633A004352"]),
+    ("MVR: License NC 12345678 Class C", ["12345678"]),
+    ("GPS 36.0999, -80.2442", ["36.0999", "80.2442"]),
+    ("Wire to acct ending 4471, routing #121000248", ["121000248"]),
+    # names
+    ("NAME SEARCHED SANDOVAL, PEARLA M   AKA: Pearl Sandoval-Ruiz",
+     ["SANDOVAL", "PEARLA", "Pearl", "Ruiz"]),
+    ("ORDER DATE 05-21-2026 Pearla Sandoval", ["Pearla", "Sandoval"]),
+    ("Spouse - Fatima Al-Sayed; Mother's maiden name: Okonkwo",
+     ["Fatima", "Al-Sayed", "Okonkwo"]),
+    ("Employee Name: Daniel O'Connor", ["Daniel", "O'Connor"]),
+    ("APPLICANT KOZYREV, MIKHAIL  DOB 04/12/1981", ["KOZYREV", "MIKHAIL"]),
+    ("Name: Maria de la Cruz-Hernandez    Phone: (336) 555-0142",
+     ["Maria", "Cruz-Hernandez", "555-0142"]),
+    ("Operator: B. Thompson", ["Thompson"]),
+    ("Prepared by: T. Nguyen, P.E.", ["Nguyen"]),
+    ("Employee: JOHN Q PUBLIC", ["JOHN", "PUBLIC"]),
+    ("Emergency contact: Siobhan O'Connor (wife) 919-555-0177",
+     ["Siobhan", "919-555-0177"]),
+    # a name found once is redacted everywhere, in any case/fragment
+    ("This agreement is with Daniel O'Connor.\n\nSigned: O'CONNOR\n"
+     "Mr. Oconnor's manager approved. Daniel's badge was issued.",
+     ["O'CONNOR", "Daniel's", "Daniel "]),
+    # addresses
+    ("Address: 280 Alexander Preston Ln, Winston-Salem, NC 27127",
+     ["280 Alexander Preston", "Winston-Salem", "27127"]),
+    ("Mailing: PO Box 4471, Greensboro NC 27404-4471",
+     ["PO Box 4471", "Greensboro", "27404-4471"]),
+    # contact / secrets
+    ("Email daniel.oconnor@highspring.com or +44 20 7946 0958",
+     ["daniel.oconnor@highspring.com", "7946 0958"]),
+    ("server 10.0.12.44 key sk-abcdefghijklmnopqrstuvwxyz123456",
+     ["10.0.12.44", "sk-abcdefghijklmnopqrstuvwxyz123456"]),
+    ("Pay Rate: $62.50 per hour; annual salary 130,000 USD",
+     ["62.50", "130,000"]),
+    ("between Highspring LLC and the Consultant", ["Highspring"]),
+]
+
+
+@pytest.mark.parametrize("text,secrets", MUST_REDACT)
+def test_must_redact(analyzer, text, secrets):
+    out = run(analyzer, text).text
+    for s in secrets:
+        assert s not in out, f"LEAK {s!r} in: {out!r}"
+
+
+MUST_KEEP = [
+    # the form-label recognizer must not invent names
+    ("Employee Handbook acknowledgement is required.", ["Handbook"]),
+    ("The Employee Benefits plan begins later.", ["Benefits"]),
+    ("Employee Signature: ____", ["Signature"]),
+    ("Candidate Experience Survey", ["Experience Survey"]),
+    ("Applicant Tracking System", ["Tracking System"]),
+    ("Ordered By Purchasing Department", ["Purchasing Department"]),
+    ("Name of the Contractor shall be stated.", ["Contractor"]),
+    # titles / credentials are not part of the name
+    ("Employee shall report to Priya Raghunathan, VP Engineering.", ["VP"]),
+    ("Jean-Luc Tremblay, CFO", ["CFO"]),
+    # labels and layout survive
+    ("APPLICANT KOZYREV, MIKHAIL", ["APPLICANT"]),
+    ("Name: Maria Hernandez    Phone: (336) 555-0142", ["Name:", "    Phone:"]),
+    ("Software License Agreement", ["Agreement"]),
+    ("Password reset is required every 90 logins.", ["reset"]),
+    ("Signed by P. Sandoval\nVIN 1HGCM82633A004352", ["\nVIN "]),
+    ("Account Manager", ["Manager"]),
+]
+
+
+@pytest.mark.parametrize("text,keep", MUST_KEEP)
+def test_must_keep(analyzer, text, keep):
+    # ORGANIZATION is a deliberately broad NER type ("Purchasing Department"
+    # is an organization); these cases pin the PERSON / identifier logic.
+    ents = [e for e in ENTITIES if e != "ORGANIZATION"]
+    out = run(analyzer, text, entities=ents).text
+    for k in keep:
+        assert k in out, f"OVER-REDACTED {k!r}: {out!r}"
+
+
+def test_engineering_identifiers_survive_with_preserve(analyzer):
+    text = ("Tag FIT-4011 per NEMA ICS 7. Drawing 32203-017 Rev C. "
+            "Pump P-101 runs 24 hours. Contact Mark Davis 704-555-0188.")
+    out = run(analyzer, text, preserve_engineering=True).text
+    for k in ("FIT-4011", "32203-017", "P-101", "NEMA ICS 7"):
+        assert k in out
+    assert "Mark Davis" not in out and "704-555-0188" not in out
+
+
+def test_empty_entity_list_detects_nothing(analyzer):
+    text = "John Smith works at Acme Corp in Boston. Call 415-555-2671."
+    res = run(analyzer, text, entities=[])
+    assert res.text == text and not res.spans
+
+
+def test_empty_entity_list_still_applies_custom_terms(analyzer):
+    res = run(analyzer, "John Smith works at Acme Corp.", entities=[],
+              custom_terms=["Acme Corp"])
+    assert "Acme Corp" not in res.text and "John Smith" in res.text
+
+
+def test_only_requested_entity_types_are_returned(analyzer):
+    res = run(analyzer, "John Smith, 415-555-2671, Boston",
+              entities=["PHONE_NUMBER"])
+    assert {s.entity_type for s in res.spans} == {"PHONE_NUMBER"}
+    assert "John Smith" in res.text
+
+
+def test_ignore_terms_beat_propagation(analyzer):
+    res = run(analyzer, "John Deere tractors. Met John Deere dealer.",
+              ignore_terms=["John Deere"])
+    assert res.text.count("John Deere") == 2
+
+
+def test_overlapping_spans_are_merged_not_dropped():
+    merged = _resolve_overlaps([_Match("PERSON", 0, 10, 0.85),
+                                _Match("LOCATION", 5, 20, 0.6)])
+    assert [(m.start, m.end, m.entity_type) for m in merged] == \
+        [(0, 20, "LOCATION")]
+
+
+def test_propagation_crosses_segments(analyzer):
+    filler = ("The pump shall be installed per the drawings.\n" * 40)
+    text = ("Agreement with Daniel O'Connor of Raleigh.\n" + filler
+            + "Signature block: O'CONNOR\n")
+    res = run(analyzer, text, max_segment_chars=600)
+    assert "O'CONNOR" not in res.text
+
+
+def test_reversible_round_trip(analyzer, tmp_path):
+    from sanitizer.sanitize.vault import Vault
+    vault = Vault(tmp_path / "v.db", tmp_path / "v.key")
+    text = "Passport 512345678 belongs to Daniel O'Connor."
+    res = redact_text(text, analyzer, entities=ENTITIES, mode="reversible",
+                      vault=vault)
+    assert "512345678" not in res.text and "O'Connor" not in res.text
+    assert vault.unredact(res.text) == text
+    vault.close()

@@ -22,6 +22,14 @@ class Span:
 
 
 @dataclass
+class _Match:
+    entity_type: str
+    start: int
+    end: int
+    score: float
+
+
+@dataclass
 class RedactionResult:
     text: str
     spans: list[Span] = field(default_factory=list)
@@ -30,18 +38,31 @@ class RedactionResult:
 
 
 def _resolve_overlaps(results) -> list:
-    """Greedy non-overlapping selection preferring higher score then longer."""
-    ordered = sorted(
-        results,
-        key=lambda r: (r.start, -r.score, -(r.end - r.start)),
-    )
-    chosen = []
-    last_end = -1
+    """Merge overlapping detections into one span covering their UNION.
+
+    Dropping the lower-scored of two partly-overlapping hits (the old
+    behavior) left its non-overlapping tail in clear text. The merged span
+    is labelled with the type of the hit that covers the most text (a whole
+    street address beats the name-like word inside it); a user's always-redact
+    term always wins and the generic ID_NUMBER catch-all always loses.
+    """
+    ordered = sorted((r for r in results if r.end > r.start),
+                     key=lambda r: (r.start, -(r.end - r.start)))
+    merged: list[list] = []     # [start, end, best]
     for r in ordered:
-        if r.start >= last_end and r.end > r.start:
-            chosen.append(r)
-            last_end = r.end
-    return chosen
+        if merged and r.start < merged[-1][1]:
+            cur = merged[-1]
+            cur[1] = max(cur[1], r.end)
+            b = cur[2]
+            def rank(x):
+                return (x.entity_type == "CUSTOM_TERM",
+                        x.entity_type != "ID_NUMBER",
+                        x.end - x.start, x.score)
+            if rank(r) > rank(b):
+                cur[2] = r
+        else:
+            merged.append([r.start, r.end, r])
+    return [_Match(b.entity_type, s, e, float(b.score)) for s, e, b in merged]
 
 
 def _segment(text: str, max_chars: int) -> list[str]:
@@ -239,34 +260,71 @@ _CORP_SUFFIX = frozenset({
     "inc", "llc", "corp", "ltd", "co", "lp", "llp", "plc", "pllc",
     "group", "holdings", "partners", "associates", "company", "sa", "ag",
 })
-_GIVEN_AFTER_COMMA = _re.compile(r",[ \t]+([A-Z][A-Za-z'’.\-]+)")
+# Job titles / credentials that follow a name after a comma ("Jane Roe, VP",
+# "T. Nguyen, P.E."). They are not part of the name and must stay readable.
+_TITLE_AFTER_COMMA = frozenset({
+    "vp", "svp", "evp", "avp", "ceo", "cfo", "coo", "cto", "cio", "ciso",
+    "cmo", "cpo", "president", "vice", "director", "manager", "supervisor",
+    "partner", "principal", "owner", "founder", "chairman", "chair",
+    "secretary", "treasurer", "counsel", "attorney", "esq", "engineer",
+    "pe", "p.e", "phd", "ph.d", "md", "m.d", "dds", "rn", "cpa", "mba",
+    "pmp", "jd", "j.d", "senior", "junior", "lead", "chief", "head",
+    "officer", "agent", "representative", "consultant", "employee",
+    "contractor", "the", "and", "or", "a", "an", "as", "who", "whose",
+    "dated", "effective", "title", "date", "phone", "email", "address",
+})
+_GIVEN_AFTER_COMMA = _re.compile(r",[ \t]+([A-Z][A-Za-z'’\-]+(?:[ \t]+[A-Z]\.?(?![A-Za-z]))?)")
 
 
 def _extend_comma_given_names(results, text):
-    """NER on "KOZYREV, MIKHAIL" often tags only the surname. When a PERSON
-    span is immediately followed by ", Firstname", extend it to cover the
-    given name too (skipping corporate suffixes like ", Inc")."""
+    """NER on "KOZYREV, MIKHAIL" often tags only the surname. When a
+    single-word PERSON span is immediately followed by ", Firstname", extend
+    it to cover the given name too. Corporate suffixes (", Inc") and job
+    titles / credentials (", VP", ", P.E.") are never absorbed."""
     out = []
     for r in results:
-        if r.entity_type == "PERSON":
+        if r.entity_type == "PERSON" and len(text[r.start:r.end].split()) == 1:
             m = _GIVEN_AFTER_COMMA.match(text, r.end)
-            if (m and len(m.group(1)) >= 2
-                    and m.group(1).lower().rstrip(".") not in _CORP_SUFFIX):
-                r = _Match("PERSON", r.start, m.end(), getattr(r, "score", 0.85))
+            if m:
+                first = m.group(1).split()[0].lower().rstrip(".")
+                if (len(first) >= 2 and first not in _CORP_SUFFIX
+                        and first not in _TITLE_AFTER_COMMA):
+                    r = _Match("PERSON", r.start, m.end(),
+                               getattr(r, "score", 0.85))
         out.append(r)
     return out
 
 
 # ---- label-driven form-field name recognizer -------------------------
-# Labels that are reliably followed by a PERSON name on forms/records. Each
-# captures the name value directly after it (optionally skipping a leading
-# date, e.g. "ORDER DATE 05-21-2026 Pearla Sandoval").
+# Labels that are followed by a PERSON name on forms/records. Two tiers:
+#  * strong labels work with or without a colon ("APPLICANT KOZYREV, MIKHAIL")
+#  * colon-only labels need "Label:" — the word alone is too common in prose
+_STRONG_NAME_LABELS = (
+    r"FULL[ \t]+NAME|LEGAL[ \t]+NAME|PRINT(?:ED)?[ \t]+NAME|"
+    r"(?:EMPLOYEE|APPLICANT|CANDIDATE|PATIENT|INSURED|MEMBER|CLAIMANT|"
+    r"CUSTOMER|CLIENT|TENANT|BORROWER|BENEFICIARY|SUBSCRIBER|STUDENT|"
+    r"CONTACT|SPOUSE|GUARDIAN|PARENT|FIRST|LAST|MIDDLE|MAIDEN|GIVEN|"
+    r"FAMILY)(?:['’]S)?[ \t]+NAME|SURNAME|"
+    r"APPLICANT|CANDIDATE|NAME[ \t]+SEARCHED|"
+    r"(?:ORDERED|PREPARED|REQUESTED|REVIEWED|APPROVED|CHECKED|DRAWN|"
+    r"SUBMITTED|SIGNED|AUTHORIZED|WITNESSED|NOTARIZED|ENTERED)[ \t]+BY|"
+    r"EMERGENCY[ \t]+CONTACT|NEXT[ \t]+OF[ \t]+KIN|ATTN|ATTENTION|"
+    r"A\.?K\.?A\.?|ALIAS")
+_COLON_NAME_LABELS = (
+    r"NAME|EMPLOYEE|PATIENT|INSURED|CLAIMANT|TENANT|BORROWER|BENEFICIARY|"
+    r"OPERATOR|SUPERVISOR|MANAGER|INSPECTOR|WITNESS|ENGINEER|CONTACT|"
+    r"SIGNATURE|SIGNED|FROM|TO|CC|BCC|DEAR|AUTHOR|OWNER|RECIPIENT|SENDER|"
+    r"PHYSICIAN|DOCTOR|PROVIDER|REPRESENTATIVE|AGENT|RECRUITER|REFERENCE|"
+    r"SPOUSE|GUARDIAN|PARENT|MOTHER|FATHER")
 _NAME_LABEL = _re.compile(
-    r"\b(?:FULL[ \t]+NAME|APPLICANT|EMPLOYEE[ \t]+NAME|EMPLOYEE|CANDIDATE|"
-    r"ORDERED[ \t]+BY|PREPARED[ \t]+BY|REQUESTED[ \t]+BY|NAME[ \t]+SEARCHED|"
-    r"ORDER[ \t]+DATE|REPORT[ \t]+DATE|NAME)\b[ \t]*[:\-]?[ \t]*",
+    r"(?<![A-Za-z])(?:(?P<strong>" + _STRONG_NAME_LABELS + r")[ \t]*[:\-]?"
+    r"|(?P<colon>" + _COLON_NAME_LABELS + r")(?:[ \t]*:|[ \t]+[\-–—](?=[ \t])))[ \t]*",
     _re.IGNORECASE)
-_NAME_TOKEN = _re.compile(r"[A-Z][A-Za-z'’.\-]+|[A-Z]{2,}")
+# "ORDER DATE 05-21-2026 Pearla Sandoval": a date label, a date, then a name.
+_DATE_NAME_LABEL = _re.compile(
+    r"\b(?:ORDER|REPORT|REQUEST|HIRE|START)[ \t]+DATE[ \t]*[:\-]?[ \t]*"
+    r"\d[\d/\-.]{4,}[ \t]+", _re.IGNORECASE)
+_NAME_TOKEN = _re.compile(r"[A-Z][A-Za-z'’\-]*\.?(?![A-Za-z])")
 # Words that END a captured name run — form labels and non-name tokens.
 _NAME_STOP = frozenset({
     "search", "searched", "date", "dob", "ssn", "dl", "dln", "scope",
@@ -275,46 +333,350 @@ _NAME_STOP = frozenset({
     "location", "range", "information", "trace", "no", "number", "id",
     "standard", "years", "year", "and", "or", "the", "of", "drivers",
     "license", "application", "note", "warning", "inc", "llc", "corp", "ltd",
-    "co", "vaco", "page", "section", "records", "found", "subject",
+    "co", "page", "section", "records", "found", "subject", "name", "title",
+    "handbook", "benefits", "benefit", "signature", "agreement", "tracking",
+    "system", "experience", "survey", "department", "purchasing", "final",
+    "form", "policy", "manual", "program", "plan", "services", "service",
+    "relations", "resources", "portal", "account", "accounts", "payable",
+    "receivable", "team", "group", "office", "division", "committee",
+    "shall", "must", "may", "will", "is", "are", "was", "has", "have", "to",
+    "for", "in", "on", "at", "by", "with", "if", "not", "all", "any", "see",
+    "per", "this", "that", "these", "those", "a", "an", "as", "be", "n/a",
+    "na", "none", "unknown", "tbd", "yes", "true", "false", "cell", "fax",
+    "tel", "mobile", "home", "work", "city", "state", "zip", "county",
+    "country", "street", "sex", "gender", "age", "race", "height", "weight",
+    "class", "position", "job", "role", "rate", "pay", "salary", "hire",
+    "start", "end", "term", "terms", "company", "employer", "employee",
+    "applicant", "candidate", "client", "customer", "contractor",
+    "consultant", "signed", "print", "printed", "sir", "madam", "team",
+    "hiring", "whom", "customer", "valued", "everyone",
+    "first", "last", "middle", "full", "legal", "maiden", "contact",
+    "emergency", "relationship", "information", "details", "data",
+    "use", "only", "required", "optional", "please", "check", "box",
 })
+_NAME_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "prof", "mx",
+                          "hon", "rev", "sr", "sra"})
+
+
+def _name_run(text, pos, max_tokens=5):
+    """Capture a run of name-shaped tokens starting at *pos* on one line.
+    Returns (start, end, token_count) or None."""
+    start = end = None
+    count = 0
+    while count < max_tokens:
+        tm = _NAME_TOKEN.match(text, pos)
+        if not tm:
+            break
+        w = tm.group(0)
+        key = w.lower().rstrip(".")
+        if key in _NAME_TITLES and start is None:
+            pos = tm.end()
+            sep = _re.match(r"[ \t]+", text[pos:pos + 4])
+            if not sep:
+                break
+            pos += sep.end()
+            continue
+        if key in _NAME_STOP:
+            break
+        if start is None:
+            start = tm.start()
+        end = tm.end()
+        pos = tm.end()
+        count += 1
+        # one space / a comma between name parts; 2+ spaces or a tab is a
+        # column break on forms and ends the value
+        sep = _re.match(r"(?:,[ \t]?| )(?=[A-Z])", text[pos:pos + 3])
+        if not sep:
+            break
+        if "," in sep.group(0):
+            # "Nguyen, P.E." / "Roe, VP" / "Acme, Inc": a title, credential
+            # or corporate suffix after the comma is not part of the name
+            nxt = _re.match(r"[A-Za-z.]+", text[pos + sep.end():])
+            key2 = nxt.group(0).replace(".", "").lower() if nxt else ""
+            if (key2 in _TITLE_AFTER_COMMA or key2 in _CORP_SUFFIX
+                    or (len(key2) <= 2 and "." in nxt.group(0))):
+                break
+        pos += sep.end()
+    if start is None:
+        return None
+    while end > start and text[end - 1] in ".,":
+        end -= 1
+    return start, end, count
 
 
 def _label_name_spans(text):
     """Return PERSON spans for values that directly follow a name label."""
     spans = []
     for m in _NAME_LABEL.finditer(text):
+        label = m.group(0)
+        has_sep = label.rstrip().endswith((":", "-", "–", "—"))
         # "Company Name", "File Name", "Product Name" … are not person names.
-        if m.group(0).strip().lower().startswith("name") and _re.search(
+        if _re.search(
                 r"(?:company|business|file|product|brand|domain|user|host|"
-                r"table|field|column|event|project|folder)[ \t]*$",
-                text[max(0, m.start() - 12):m.start()].lower()):
+                r"table|field|column|event|project|folder|tag|model|part|"
+                r"device|server|sheet|drawing|document|vendor|site|plant|"
+                r"facility|equipment|trade|bank|school|street|road)[ \t]*$",
+                text[max(0, m.start() - 14):m.start()].lower()):
             continue
-        pos = m.end()
-        dm = _re.match(r"\d[\d/\-]{2,}[ \t]+", text[pos:pos + 24])
-        if dm:
-            pos += dm.end()
-        start = end = None
-        count = 0
-        while count < 4:
-            tm = _NAME_TOKEN.match(text, pos)
-            if not tm:
-                break
-            w = tm.group(0)
-            if w.lower().rstrip(".") in _NAME_STOP:
-                break
-            if start is None:
-                start = tm.start()
-            end = tm.end()
-            pos = tm.end()
-            count += 1
-            sep = _re.match(r"[ \t]*,?[ \t]*", text[pos:pos + 3])
-            if sep and sep.end():
-                pos += sep.end()
-            else:
-                break
-        if start is not None and end is not None and end - start >= 2:
+        run = _name_run(text, m.end())
+        if not run:
+            continue
+        start, end, count = run
+        value = text[start:end]
+        if not has_sep:
+            # No colon: only trust form-style layouts — an ALL-CAPS label
+            # with an ALL-CAPS value, or a Title-case label at the start of
+            # a line followed by 2+ name words.
+            lab = label.strip()
+            caps_form = lab.isupper() and value.isupper()
+            line_start = (m.start() == 0 or text[m.start() - 1] == "\n")
+            if not (caps_form or (line_start and count >= 2)):
+                continue
+        if end - start >= 2 and any(c.isalpha() for c in value):
             spans.append(_Match("PERSON", start, end, 0.85))
+    for m in _DATE_NAME_LABEL.finditer(text):
+        run = _name_run(text, m.end())
+        if run and run[2] >= 2:
+            spans.append(_Match("PERSON", run[0], run[1], 0.85))
     return spans
+
+
+# ---- label-driven identifier recognizers -----------------------------
+# Presidio scores driver's-license / passport / bank numbers below the
+# threshold unless its context words line up, so "Passport 512345678" or
+# "Account: 000123456789" sail through. A field LABEL is the strongest
+# possible context: whatever value follows it on the same line is redacted.
+_LBL_SEP = r"[ \t]*(?:(?:no|num|nbr|number)\b\.?|#)?[ \t]*(?:is\b)?[ \t]*[:#=\-]?[ \t]*"
+_LABELED_VALUES = [
+    ("US_SSN",
+     r"(?:ssn|ss[ \t]?#|social[ \t]+security(?:[ \t]+(?:no\.?|number|#))?|"
+     r"tax(?:payer)?[ \t]+id(?:entification)?|itin|tin)" + _LBL_SEP,
+     r"(?:[\dXx*]{3}[ \-]?[\dXx*]{2}[ \-]?\d{4}|\d{2}-\d{7})"),
+    ("US_DRIVER_LICENSE",
+     r"(?:driver['’]?s?[ \t]+licen[sc]e|driving[ \t]+licen[sc]e|"
+     r"\bd\.?l\.?n?\.?|licen[sc]e)" + _LBL_SEP,
+     r"(?:[A-Z]{2}[ \t]+)?[A-Z0-9](?:[A-Z0-9\-]|[ ](?=\d)){4,19}"),
+    ("US_PASSPORT",
+     r"passport" + _LBL_SEP,
+     r"[A-Z0-9]{6,12}"),
+    ("US_BANK_NUMBER",
+     r"(?:(?:bank|checking|savings|deposit)[ \t]+)?"
+     r"(?:account|acct|a/c|routing|aba|rtn|swift|bic|iban)" + _LBL_SEP,
+     r"[A-Z0-9](?:[A-Z0-9]|[ \-](?=[A-Z0-9])){3,33}"),
+    ("CREDIT_CARD",
+     r"(?:credit[ \t]+card|debit[ \t]+card|card)" + _LBL_SEP,
+     r"[\dXx*](?:[\dXx*]|[ \-](?=[\dXx*])){11,22}"),
+    ("ID_NUMBER",
+     r"(?:(?:employee|emp|member|policy|claim|case|file|badge|customer|"
+     r"client|patient|student|subscriber|group|certificate|registration|"
+     r"confirmation|reference|ref|invoice|order|ticket|record|medical[ \t]+"
+     r"record|national|government|state|federal|tax|voter|military|visa|"
+     r"alien|uscis|npi|dea|mrn|ein|vin|esdocid|doc(?:ument)?|user|"
+     r"login)[ \t]*(?:id(?:entification)?|no\b\.?|num\b\.?|number|#)"
+     r"|\bmrn|\bein|\bvin|\bnpi|\bid)" + r"[ \t]*(?:no\b\.?|number|#)?[ \t]*[:#=\-]?[ \t]*",
+     r"[A-Z0-9](?:[A-Z0-9]|[\-/.](?=[A-Z0-9])){3,24}"),
+    # credentials: whatever follows the label, digits or not
+    ("API_KEY",
+     r"(?:password|passwd|passphrase|passcode|pwd|pin|secret|security[ \t]+"
+     r"(?:code|answer))[ \t]*(?:is\b)?[ \t]*[:=\-]?[ \t]*",
+     r"\S{4,64}"),
+    ("ID_NUMBER",
+     r"(?:user[ \t]?name|user[ \t]?id|login(?:[ \t]+(?:name|id))?|"
+     r"screen[ \t]?name|handle)[ \t]*(?:is\b)?[ \t]*[:=\-]?[ \t]*",
+     r"[A-Za-z0-9][\w.@\-]{2,63}"),
+    ("ID_NUMBER",
+     r"(?:invoice|order|ticket|claim|case|policy|contract|account|file|"
+     r"reference|confirmation|tracking|plate|ext|extension)\.?[ \t]*[:#]?[ \t]*",
+     r"(?=[A-Z0-9\-/]*\d{3})[A-Z0-9](?:[A-Z0-9]|[\-/](?=[A-Z0-9])){3,24}"),
+    ("DATE_TIME",
+     r"(?:exp(?:ir(?:y|es|ation))?\.?(?:[ \t]+date)?|valid[ \t]+thru|good[ \t]+thru)"
+     r"[ \t]*[:\-]?[ \t]*",
+     r"\d{1,2}[/\-]\d{2,4}(?:[/\-]\d{2,4})?"),
+    ("DATE_TIME",
+     r"(?:d\.?o\.?b\.?|date[ \t]+of[ \t]+birth|birth[ \t]*date|born(?:[ \t]+on)?)"
+     r"[ \t]*[:\-]?[ \t]*",
+     r"(?:\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}|[A-Z][a-z]{2,8}\.?[ \t]+\d{1,2},?"
+     r"[ \t]+\d{4}|\d{1,2}[ \t]+[A-Z][a-z]{2,8}\.?,?[ \t]+\d{4})"),
+]
+_LABELED_COMPILED = None
+# words that follow "password"/"username" in prose rather than a value
+_CRED_STOP = frozenset({
+    "reset", "policy", "policies", "protected", "protection", "required",
+    "requirements", "manager", "must", "should", "shall", "will", "field",
+    "and", "or", "for", "the", "your", "their", "expired", "expires",
+    "expiration", "change", "changes", "changed", "recovery", "strength",
+    "length", "hint", "prompt", "below", "above", "here", "when", "with",
+    "that", "this", "which", "then", "from", "into", "number", "code",
+    "codes", "entry", "pads", "authentication", "based", "less", "free",
+})
+
+
+def _labeled_value_spans(text, entities):
+    """Spans for identifier values that directly follow a field label."""
+    global _LABELED_COMPILED
+    if _LABELED_COMPILED is None:
+        _LABELED_COMPILED = [
+            (ent, _re.compile(r"(?<![A-Za-z])" + lab + r"(?P<v>" + val + r")"
+                              r"(?![A-Za-z0-9])", _re.IGNORECASE))
+            for ent, lab, val in _LABELED_VALUES]
+    wanted = set(entities) if entities is not None else None
+    spans = []
+    for ent, rx in _LABELED_COMPILED:
+        if wanted is not None and ent not in wanted:
+            continue
+        for m in rx.finditer(text):
+            v = m.group("v")
+            if "password" in rx.pattern or "user[" in rx.pattern:
+                if v.lower().strip(".,;:") in _CRED_STOP:
+                    continue
+                spans.append(_Match(ent, m.start("v"), m.end("v"), 0.9))
+                continue
+            # an identifier always carries a digit (or a masked digit);
+            # this is what stops "License Agreement" / "Account Manager"
+            if not any(c.isdigit() for c in v):
+                continue
+            if ent != "DATE_TIME" and sum(c.isdigit() or c in "Xx*"
+                                          for c in v) < 4:
+                continue
+            spans.append(_Match(ent, m.start("v"), m.end("v"), 0.9))
+    return spans
+
+
+# ---- span hygiene -----------------------------------------------------
+_LEADING_LABEL = _re.compile(
+    r"^(?:(?:APPLICANT|CANDIDATE|EMPLOYEE|NAME|PATIENT|ATTN|DEAR|MR|MRS|MS|"
+    r"DR|CONTACT|SIGNED|BY)\b\.?[ \t:]*)+", _re.IGNORECASE)
+
+
+_TRAILING_LABEL = _re.compile(
+    r"(?:[ \t,;:]+(?:DOB|SSN|DL|DLN|ID|PHONE|TEL|CELL|FAX|EMAIL|E-MAIL|"
+    r"ADDRESS|DATE|TITLE|SIGNATURE|NAME))+[ \t:]*$", _re.IGNORECASE)
+
+
+def _tidy(results, text):
+    """Trim whitespace off every span and peel a leading form label off
+    PERSON spans, so "APPLICANT KOZYREV, MIKHAIL" keeps its label and
+    "Name: X    Phone:" keeps its spacing."""
+    out = []
+    for r in results:
+        s, e = r.start, r.end
+        while s < e and text[s].isspace():
+            s += 1
+        while e > s and text[e - 1].isspace():
+            e -= 1
+        if r.entity_type == "PERSON":
+            m = _LEADING_LABEL.match(text[s:e])
+            if m and m.end() < e - s:
+                s += m.end()
+            m = _TRAILING_LABEL.search(text[s:e])
+            if m and m.start() > 0:
+                e = s + m.start()
+        if e <= s:
+            continue
+        if r.entity_type == "PRIVATE_KEY_BLOCK" or "\n" not in text[s:e]:
+            out.append(_Match(r.entity_type, s, e, float(r.score)))
+            continue
+        # A value never continues onto the next line of a form. NER sometimes
+        # glues the next line's label on ("P. Sandoval\nVIN"); redact each
+        # line's part separately so line structure and labels survive.
+        pos = s
+        for line in text[s:e].split("\n"):
+            ls, le = pos, pos + len(line)
+            pos = le + 1
+            while ls < le and text[ls].isspace():
+                ls += 1
+            while le > ls and text[le - 1].isspace():
+                le -= 1
+            if le > ls:
+                out.append(_Match(r.entity_type, ls, le, float(r.score)))
+    return out
+
+
+# ---- document-wide propagation ----------------------------------------
+# A detector that catches "Daniel O'Connor" in the first paragraph can still
+# miss "O'CONNOR" in a signature block or a table cell. Once a value is known
+# to be sensitive, every other occurrence in the document is redacted too.
+_PROPAGATE_EXACT = frozenset({
+    "PERSON", "ORGANIZATION", "EMAIL_ADDRESS", "PHONE_NUMBER", "US_SSN",
+    "US_ITIN", "US_PASSPORT", "US_DRIVER_LICENSE", "US_BANK_NUMBER",
+    "CREDIT_CARD", "IBAN_CODE", "CRYPTO", "IP_ADDRESS", "MEDICAL_LICENSE",
+    "ID_NUMBER", "API_KEY", "AWS_ACCESS_KEY", "LOCATION", "URL",
+})
+# Name parts that are also everyday words: never propagated on their own.
+_NAME_PART_STOP = frozenset({
+    "may", "will", "june", "april", "august", "mark", "grant", "bill",
+    "rose", "hope", "faith", "joy", "grace", "summer", "autumn", "dawn",
+    "page", "king", "young", "long", "white", "black", "brown", "green",
+    "gray", "grey", "price", "rich", "banks", "cook", "baker", "carter",
+    "mason", "miller", "smith", "taylor", "turner", "walker", "parker",
+    "hunter", "fisher", "porter", "major", "general", "judge", "bishop",
+    "dean", "chase", "frank", "art", "pat", "ray", "bob", "rob", "sue",
+    "ann", "joe", "jim", "tom", "tim", "sam", "dan", "don", "ron", "ben",
+    "the", "and", "van", "von", "der", "den", "del", "dos", "das", "bin",
+    "ibn", "san", "saint", "jr", "sr", "iii", "esq", "phd", "inc", "llc",
+    "north", "south", "east", "west", "street", "avenue", "road", "lane",
+    "drive", "city", "county", "state", "park", "lake", "hill", "wood",
+    "woods", "field", "fields", "stone", "bell", "love", "lord", "noble",
+    "power", "powers", "rivers", "day", "winter", "snow", "frost",
+    "christian", "angel", "victor", "earl", "duke", "baron", "sunday",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+    "january", "february", "march", "july", "september", "october",
+    "november", "december",
+})
+
+
+def _propagation_patterns(per_segment, segments, entities):
+    """Build regexes for values/names seen anywhere in the document."""
+    exact: dict[str, str] = {}      # normalized value -> entity type
+    name_parts: set[str] = set()
+    for seg, matches in zip(segments, per_segment):
+        for r in matches:
+            if r.entity_type not in _PROPAGATE_EXACT:
+                continue
+            val = " ".join(seg[r.start:r.end].split())
+            if len(val) < 4:
+                continue
+            if r.entity_type == "LOCATION" and len(val) < 6:
+                continue
+            exact.setdefault(val.lower(), r.entity_type)
+            if r.entity_type == "PERSON":
+                parts = _re.findall(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*", val)
+                if len(parts) >= 2:      # only full names seed part-matching
+                    for p in parts:
+                        if (len(p) >= 3 and p.lower() not in _NAME_PART_STOP
+                                and p.lower() not in _NAME_STOP
+                                and p.lower() not in _TITLE_AFTER_COMMA):
+                            name_parts.add(p.lower())
+    patterns = []
+    # longest first so the full value wins over its fragments
+    for val in sorted(exact, key=len, reverse=True)[:5000]:
+        pat = _re.escape(val).replace(r"\ ", r"\s+")
+        if val[0].isalnum():
+            pat = r"(?<![A-Za-z0-9])" + pat
+        if val[-1].isalnum():
+            pat = pat + r"(?![A-Za-z0-9])"
+        patterns.append((exact[val], _re.compile(pat, _re.IGNORECASE), False))
+    if name_parts and (entities is None or "PERSON" in entities):
+        alt = "|".join(_re.escape(p) for p in
+                       sorted(name_parts, key=len, reverse=True)[:5000])
+        patterns.append(("PERSON", _re.compile(
+            r"(?<![A-Za-z0-9_])(?:" + alt + r")(?:['’]s)?(?![A-Za-z0-9_])",
+            _re.IGNORECASE), True))
+    return patterns
+
+
+def _propagated_spans(text, patterns):
+    out = []
+    for ent, rx, is_name_part in patterns:
+        for m in rx.finditer(text):
+            if is_name_part:
+                w = m.group(0)
+                # names are written Capitalized or ALL-CAPS; a lowercase hit
+                # is the ordinary word, not the person
+                if not w[0].isupper():
+                    continue
+            out.append(_Match(ent, m.start(), m.end(), 0.8))
+    return out
 
 
 def _is_preserved(span_text: str) -> bool:
@@ -363,6 +725,12 @@ def redact_text(
     custom_terms: Optional[list[str]] = None,
     ignore_terms: Optional[list[str]] = None,
 ) -> RedactionResult:
+    """Redact *text*.
+
+    entities: None = every entity the engine knows; a list = only those
+    types; an EMPTY list = no automatic detection at all (only the
+    always-redact terms apply).
+    """
     if not text:
         if on_progress:
             on_progress(1, 1)
@@ -371,70 +739,65 @@ def redact_text(
     if mode == "reversible" and vault is None:
         raise ValueError("reversible mode requires a Vault instance")
 
+    term_rx = _compile_custom_terms(custom_terms)
+    ign_rx = _compile_custom_terms(ignore_terms)
+
     # Stream large inputs through the detector segment by segment so peak
     # memory stays bounded regardless of document size.
-    if len(text) > max_segment_chars:
-        segments = _segment(text, max_segment_chars)
-        total = len(segments)
-        out_parts: list[str] = []
-        all_spans: list[Span] = []
-        totals: Counter = Counter()
-        base = 0
-        term_rx = _compile_custom_terms(custom_terms)
-        ign_rx = _compile_custom_terms(ignore_terms)
-        for i, seg in enumerate(segments):
-            r = _redact_segment(seg, analyzer, entities, score_threshold,
-                                mode, destructive_marker, vault,
-                                preserve_engineering, term_rx, ign_rx)
-            out_parts.append(r.text)
-            for s in r.spans:
-                all_spans.append(Span(s.entity_type, s.start + base,
-                                      s.end + base, s.text, s.replacement))
-            totals.update(r.entity_counts)
-            base += len(seg)
-            if on_progress:
-                on_progress(i + 1, total)
-        return RedactionResult(text="".join(out_parts), spans=all_spans,
-                               entity_counts=dict(totals), mode=mode)
+    segments = _segment(text, max_segment_chars)
+    total = len(segments)
 
-    res = _redact_segment(text, analyzer, entities, score_threshold,
-                          mode, destructive_marker, vault,
-                          preserve_engineering,
-                          _compile_custom_terms(custom_terms),
-                          _compile_custom_terms(ignore_terms))
-    if on_progress:
-        on_progress(1, 1)
-    return res
+    # Pass 1 — detect per segment.
+    per_segment = []
+    for i, seg in enumerate(segments):
+        per_segment.append(_detect_segment(
+            seg, analyzer, entities, score_threshold, preserve_engineering))
+        if on_progress:
+            on_progress(i + 1, total)
+
+    # Pass 2 — propagate every known-sensitive value/name document-wide,
+    # then apply ignore/always-redact lists and splice.
+    patterns = _propagation_patterns(per_segment, segments, entities)
+    out_parts: list[str] = []
+    all_spans: list[Span] = []
+    totals: Counter = Counter()
+    base = 0
+    for seg, matches in zip(segments, per_segment):
+        r = _apply_segment(seg, matches, patterns, mode, destructive_marker,
+                           vault, term_rx, ign_rx)
+        out_parts.append(r.text)
+        for s in r.spans:
+            all_spans.append(Span(s.entity_type, s.start + base,
+                                  s.end + base, s.text, s.replacement))
+        totals.update(r.entity_counts)
+        base += len(seg)
+    return RedactionResult(text="".join(out_parts), spans=all_spans,
+                           entity_counts=dict(totals), mode=mode)
 
 
-@dataclass
-class _Match:
-    entity_type: str
-    start: int
-    end: int
-    score: float
-
-
-def _redact_segment(
+def _detect_segment(
     text: str,
     analyzer,
     entities: Optional[list[str]],
     score_threshold: float,
-    mode: str,
-    destructive_marker: str,
-    vault: Optional[Vault],
     preserve_engineering: bool = True,
-    custom_term_rx: Optional[list] = None,
-    ignore_term_rx: Optional[list] = None,
-) -> RedactionResult:
+) -> list:
+    """Run every detector + precision filter on one segment; return matches."""
+    if entities is not None and not entities:
+        return []       # nothing ticked: no automatic detection
     results = analyzer.analyze(text, entities, score_threshold)
+    if entities is not None:
+        # never let the engine return a type the policy didn't ask for
+        wanted = set(entities)
+        results = [r for r in results if r.entity_type in wanted]
     # Recover ALL-CAPS names NER missed (form fields, headers) before any
     # filtering — recovered hits still run the precision filters below.
     results = _merge_case_normalized(
         results, text, analyzer, entities, score_threshold)
+    results = _tidy(results, text)
     # Name-recall boosters (only when PERSON is in scope):
     #  * extend "LAST, FIRST" so a comma-separated given name isn't left behind
-    #  * recover names that sit after a form label ("APPLICANT …", "NAME …")
+    #  * recover names that sit after a form label ("APPLICANT …", "Name: …")
     if entities is None or "PERSON" in entities:
         results = _extend_comma_given_names(results, text)
         results.extend(_label_name_spans(text))
@@ -461,12 +824,36 @@ def _redact_segment(
         if r.entity_type == "ORGANIZATION" and is_org_boilerplate(seg):
             continue
         if r.entity_type == "PHONE_NUMBER" and not _phone_plausible(seg):
+            # a digit run the phone rule rejects is still a number someone
+            # flagged: keep long ones as a generic identifier
+            if (sum(c.isdigit() for c in seg) >= 8 and "/" not in seg
+                    and (entities is None or "ID_NUMBER" in entities)):
+                kept.append(_Match("ID_NUMBER", r.start, r.end, 0.4))
             continue
         if r.entity_type == "PERSON" and not _person_plausible(
                 text, r.start, r.end):
             continue
         kept.append(r)
-    results = kept
+    # Labelled identifiers are added AFTER the preserve filter: a value that
+    # follows "Passport" / "Account" / "Employee ID" is sensitive whatever
+    # its shape.
+    kept.extend(_labeled_value_spans(text, entities))
+    return _tidy(kept, text)
+
+
+def _apply_segment(
+    text: str,
+    results: list,
+    propagation: list,
+    mode: str,
+    destructive_marker: str,
+    vault: Optional[Vault],
+    custom_term_rx: Optional[list] = None,
+    ignore_term_rx: Optional[list] = None,
+) -> RedactionResult:
+    results = list(results)
+    if propagation:
+        results.extend(_propagated_spans(text, propagation))
     # User ignore-list: any detector hit overlapping an ignored word/phrase is
     # dropped (e.g. "John Deere" flagged as PERSON, or a partial hit on just
     # "John" inside it). Explicit always-redact terms below still win, since
@@ -480,29 +867,18 @@ def _redact_segment(
             results = [r for r in results
                        if not any(r.start < e and s < r.end
                                   for s, e in ignored)]
-    # Custom always-redact terms are added AFTER the preserve filter, so a
-    # user-listed client name is redacted even if it happens to fit an
-    # engineering-identifier shape. Any detector span that overlaps a custom
-    # match is dropped first — otherwise a partial detector hit (e.g. LOCATION
-    # on just "Acme Water") could shadow the full term and leave
-    # "Sewer District" behind.
-    if custom_term_rx:
-        custom = []
-        for rx in custom_term_rx:
-            for m in rx.finditer(text):
-                custom.append(_Match("CUSTOM_TERM", m.start(), m.end(), 1.0))
-        if custom:
-            results = [r for r in results
-                       if not any(r.start < c.end and c.start < r.end
-                                  for c in custom)]
-            results.extend(custom)
+    # Custom always-redact terms: score 1.0, so on overlap the merged span is
+    # labelled CUSTOM_TERM and covers both the term and the detector hit.
+    for rx in custom_term_rx or []:
+        for m in rx.finditer(text):
+            results.append(_Match("CUSTOM_TERM", m.start(), m.end(), 1.0))
     chosen = _resolve_overlaps(results)
 
     spans: list[Span] = []
     counts: Counter = Counter()
 
     # Build replacements, then splice from the end so indices stay valid.
-    for r in sorted(chosen, key=lambda x: x.start):
+    for r in chosen:
         original = text[r.start:r.end]
         if mode == "destructive":
             replacement = f"[{destructive_marker}:{r.entity_type}]"
@@ -521,3 +897,14 @@ def _redact_segment(
         entity_counts=dict(counts),
         mode=mode,
     )
+
+
+def _redact_segment(text, analyzer, entities, score_threshold, mode,
+                    destructive_marker, vault, preserve_engineering=True,
+                    custom_term_rx=None, ignore_term_rx=None):
+    """Single-segment convenience wrapper (kept for callers/tests)."""
+    matches = _detect_segment(text, analyzer, entities, score_threshold,
+                              preserve_engineering)
+    patterns = _propagation_patterns([matches], [text], entities)
+    return _apply_segment(text, matches, patterns, mode, destructive_marker,
+                          vault, custom_term_rx, ignore_term_rx)

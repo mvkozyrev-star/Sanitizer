@@ -12,6 +12,8 @@ redaction:
   spacy_model: null                 # null = auto (lg > md > sm); or en_core_web_sm for speed
   entities:
     - PERSON
+    - ORGANIZATION
+    - ID_NUMBER
     - EMAIL_ADDRESS
     - PHONE_NUMBER
     - CREDIT_CARD
