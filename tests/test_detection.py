@@ -217,3 +217,25 @@ def test_reversible_round_trip(analyzer, tmp_path):
     assert "512345678" not in res.text and "O'Connor" not in res.text
     assert vault.unredact(res.text) == text
     vault.close()
+
+
+def test_contract_terms_are_not_spread_by_propagation(analyzer):
+    text = ("Company and its clients (individually a \"Client\"). The Client "
+            "approves Services under each Addendum. Services for the Client "
+            "are set out in the Addendum. Agreement with Daniel O'Connor.")
+    out = run(analyzer, text).text
+    assert out.count("Client") >= 3 and out.count("Services") == 2
+    assert out.count("Addendum") == 2 and "O'Connor" not in out
+
+
+def test_known_values_from_other_documents(analyzer):
+    text = ("I understand that my position is classified by Highspring as "
+            "exempt.\n(Highspring) (Consultant)\nsigned oconnor, d.")
+    known = [("ORGANIZATION", "Highspring LLC"), ("ORGANIZATION", "usually"),
+             ("PERSON", "Client"), ("PERSON", "Daniel O'Connor"),
+             ("ORGANIZATION", "including but not limited")]
+    res = redact_text(text + " It is usually not limited. Client.", analyzer,
+                      entities=ENTITIES, mode="destructive",
+                      known_values=known)
+    assert "Highspring" not in res.text
+    assert "usually" in res.text and "Client" in res.text

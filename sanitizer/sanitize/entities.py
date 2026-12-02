@@ -218,6 +218,19 @@ ORG_BOILERPLATE: frozenset[str] = frozenset({
     # form-field acronyms/labels NER mislabels as companies on HR/legal scans
     "ssn", "dob", "dl", "dln", "ssn trace", "fcra", "mvr", "dmv", "ein",
     "vin", "ofac", "poe", "aka", "dba", "eeo", "nc", "id",
+    # defined terms / ordinary nouns of contracts that NER capitalisation
+    # fools into PERSON or ORGANIZATION
+    "services", "service", "work", "project", "projects", "products",
+    "deliverables", "statement of work", "statements of work", "clients",
+    "consultants", "employees", "contractors", "customers", "vendors",
+    "addendums", "addenda", "agreements", "exhibits", "schedules",
+    "company or client", "client or company", "effective", "term",
+    "termination", "confidentiality", "fees", "expenses", "property",
+    "intellectual property", "work product", "representative",
+    "representatives", "affiliate", "affiliates", "subsidiary",
+    "subsidiaries", "successor", "successors", "assigns", "law", "court",
+    "courts", "manager", "management", "human resources", "payroll",
+    "usually", "including", "limited",
 })
 
 

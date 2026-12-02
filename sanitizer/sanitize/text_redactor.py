@@ -200,6 +200,9 @@ def _person_plausible(text: str, start: int, end: int) -> bool:
         return False
     if tok.lower() in _PERSON_STOPWORDS:
         return False
+    from .entities import is_org_boilerplate
+    if is_org_boilerplate(tok):      # "Client", "Addendum", "Services" …
+        return False
     if _window_garbled(text, start, end):
         return False
     return True
@@ -661,15 +664,68 @@ _NAME_PART_STOP = frozenset({
 })
 
 
+_ORG_LEGAL = _re.compile(
+    r"\b(?:LLC|L\.L\.C\.|LLP|PLLC|Inc\.?|Incorporated|Corp\.?|Corporation|"
+    r"Ltd\.?|Limited|GmbH|PLC|LP)$", _re.I)
+
+
+def _known_value_trusted(ent: str, val: str) -> bool:
+    """Is a value remembered from ANOTHER document safe to redact here?
+
+    Cross-document memory must not spread an old false positive through a
+    whole project, so only unambiguous shapes qualify: values carrying
+    digits or an @ (numbers, emails, addresses), company names with a legal
+    suffix, and multi-word Capitalized personal names."""
+    from .entities import is_org_boilerplate
+    if len(val) < 6 or ent not in _PROPAGATE_EXACT:
+        return False
+    if ent in ("EMAIL_ADDRESS", "PHONE_NUMBER", "US_SSN", "US_ITIN",
+               "US_PASSPORT", "US_DRIVER_LICENSE", "US_BANK_NUMBER",
+               "CREDIT_CARD", "IBAN_CODE", "CRYPTO", "IP_ADDRESS",
+               "MEDICAL_LICENSE", "ID_NUMBER", "API_KEY", "AWS_ACCESS_KEY"):
+        return sum(c.isdigit() for c in val) >= 4 or "@" in val
+    if ent == "ORGANIZATION":
+        return bool(_ORG_LEGAL.search(val)) and not is_org_boilerplate(val)
+    if ent == "PERSON":
+        parts = val.replace(",", " ").split()
+        return (2 <= len(parts) <= 4
+                and all(_re.fullmatch(r"[A-Z][A-Za-z'’\-]+\.?|[A-Z]\.?", p)
+                        for p in parts)
+                and sum(len(p) >= 3 for p in parts) >= 2
+                and not any(p.lower().rstrip(".") in _NAME_STOP
+                            or p.lower() in _PERSON_STOPWORDS
+                            or is_org_boilerplate(p) for p in parts))
+    if ent == "LOCATION":      # street addresses only
+        return bool(_re.match(r"\d{1,6}\s+\S", val)) and len(val) >= 8
+    return False
+
+
 _ORG_SUFFIX = _re.compile(
     r"[ ,]+(?:LLC|L\.L\.C\.|LLP|PLLC|Inc\.?|Incorporated|Corp\.?|Corporation|"
     r"Ltd\.?|Limited|GmbH|PLC|LP|Co\.?|Company|Group|Holdings)$", _re.I)
 
 
-def _propagation_patterns(per_segment, segments, entities):
-    """Build regexes for values/names seen anywhere in the document."""
+def _propagation_patterns(per_segment, segments, entities, known=None):
+    """Build regexes for values/names seen anywhere in the document, plus
+    *known* (entity_type, value) pairs carried over from other documents of
+    the same project."""
+    from .entities import is_org_boilerplate
     exact: dict[str, str] = {}      # normalized value -> entity type
     name_parts: set[str] = set()
+    wanted = set(entities) if entities is not None else None
+    for ent, val in known or ():
+        if wanted is not None and ent not in wanted:
+            continue
+        val = " ".join(str(val).split())
+        if not _known_value_trusted(ent, val):
+            continue
+        exact.setdefault(val.lower(), ent)
+        if ent == "ORGANIZATION":
+            core = _ORG_SUFFIX.sub("", val).strip(" ,.")
+            if (core != val and len(core) >= 5
+                    and not is_org_boilerplate(core)
+                    and core.lower() not in _NAME_PART_STOP):
+                exact.setdefault(core.lower(), "ORGANIZATION")
     for seg, matches in zip(segments, per_segment):
         for r in matches:
             if r.entity_type not in _PROPAGATE_EXACT:
@@ -678,6 +734,11 @@ def _propagation_patterns(per_segment, segments, entities):
             if len(val) < 4:
                 continue
             if r.entity_type == "LOCATION" and len(val) < 6:
+                continue
+            # never spread an ordinary contract word that slipped through
+            if (r.entity_type in ("PERSON", "ORGANIZATION", "LOCATION")
+                    and (is_org_boilerplate(val)
+                         or val.lower() in _NAME_STOP)):
                 continue
             exact.setdefault(val.lower(), r.entity_type)
             if r.entity_type == "ORGANIZATION":
@@ -768,6 +829,7 @@ def redact_text(
     destructive_marker: str = "REDACTED",
     vault: Optional[Vault] = None,
     max_segment_chars: int = 100_000,
+    known_values=None,
     on_progress=None,
     preserve_engineering: bool = True,
     custom_terms: Optional[list[str]] = None,
@@ -805,7 +867,8 @@ def redact_text(
 
     # Pass 2 — propagate every known-sensitive value/name document-wide,
     # then apply ignore/always-redact lists and splice.
-    patterns = _propagation_patterns(per_segment, segments, entities)
+    patterns = _propagation_patterns(per_segment, segments, entities,
+                                     known_values)
     out_parts: list[str] = []
     all_spans: list[Span] = []
     totals: Counter = Counter()

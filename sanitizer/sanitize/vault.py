@@ -124,6 +124,21 @@ class Vault:
 
         return re.sub(r"\[[A-Z0-9_]+_\d+\]", _sub, text)
 
+    def known_values(self, limit: int = 20000) -> list[tuple[str, str]]:
+        """(entity_type, original value) for everything tokenized so far in
+        this project. Used locally so a value caught in one document is also
+        removed from the next; never leaves the machine."""
+        rows = self._conn.execute(
+            "SELECT entity_type, ciphertext FROM tokens LIMIT ?", (limit,)
+        ).fetchall()
+        out = []
+        for et, ct in rows:
+            try:
+                out.append((et, self._fernet.decrypt(ct).decode("utf-8")))
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
     def stats(self) -> dict:
         rows = self._conn.execute(
             "SELECT entity_type, COUNT(*) FROM tokens GROUP BY entity_type"

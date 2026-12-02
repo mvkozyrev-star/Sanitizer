@@ -352,11 +352,24 @@ class Pipeline:
                 emit(f"Removing sensitive data — segment {done}/{total}",
                      0.40 + 0.45 * (done / total))
 
+        # Project memory: values already caught in this project's other
+        # documents are removed here too, even where the detector alone
+        # would miss them (a company named without its "LLC", a name in a
+        # signature block). Reversible mode only — destructive mode keeps
+        # no record of originals by design.
+        known = []
+        if vault is not None and pol.get("project_memory", True):
+            try:
+                known = vault.known_values()
+            except Exception:  # noqa: BLE001
+                known = []
+
         red = redact_text(
             markdown, analyzer,
             entities=entities, score_threshold=threshold,
             mode=mode, destructive_marker=marker, vault=vault,
             max_segment_chars=int(rc.get("max_segment_chars", 100000)),
+            known_values=known,
             on_progress=_seg_cb,
             preserve_engineering=bool(pol.get("preserve_engineering", True)),
             custom_terms=pol.get("custom_terms") or [],
