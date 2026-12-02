@@ -354,5 +354,5 @@ def test_technical_noise_filter_units():
     hits = [m("PERSON", "SCADA"), m("PERSON", "Analog Input"),
             m("PERSON", "Sarah Dunmore"), m("ORGANIZATION", "KOZYREV")]
     kept = {text[r.start:r.end]
-            for r in _drop_technical_noise(hits, text, {"input"})}
+            for r in _drop_technical_noise(hits, text, {"analog"})}
     assert kept == {"Sarah Dunmore", "KOZYREV"}, kept
