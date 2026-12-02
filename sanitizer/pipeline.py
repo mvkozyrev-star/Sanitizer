@@ -277,16 +277,23 @@ class Pipeline:
                 if parts:
                     from .convert.converter import _looks_garbled
                     ocr_block = "\n\n".join(parts)
-                    # Scanned PDFs carry a junk embedded text layer AND get
-                    # re-OCR'd here, which previously doubled the content (two
-                    # differently-garbled copies). If the embedded text looks
-                    # garbled, drop it and keep only the OCR — otherwise append
-                    # the OCR as drawing text to the clean base.
-                    if markdown.strip() and _looks_garbled(markdown):
-                        markdown = "# Image text (OCR)\n\n" + ocr_block
+                    embedded = markdown.strip()
+                    # A scanned PDF's pages ARE images, so OCR covers the whole
+                    # document and the embedded text layer is just a second
+                    # (usually worse) copy of the same thing — keeping both
+                    # doubled the noise and the over-redaction. Detect a scan by
+                    # length: when the OCR text is a large fraction of the
+                    # embedded text, the images are the pages, so keep ONLY the
+                    # OCR. For a digital PDF with a few diagrams the OCR text is
+                    # a small fraction, so append it as drawing text instead.
+                    scanned = (bool(embedded)
+                               and len(ocr_block) >= 0.6 * len(embedded))
+                    if embedded and (scanned or _looks_garbled(markdown)):
+                        markdown = "# Document text (OCR)\n\n" + ocr_block
                         warnings.append(
-                            "Embedded PDF text layer looked garbled; used OCR "
-                            "text instead of the embedded layer.")
+                            "Scanned document: replaced the embedded text layer "
+                            "with OCR text to avoid a duplicated, lower-quality "
+                            "copy.")
                     else:
                         markdown = (markdown
                                     + "\n\n# Drawing / image text (OCR)\n\n"

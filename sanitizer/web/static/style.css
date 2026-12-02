@@ -440,3 +440,11 @@ details.advanced[open] > summary::before { content: "▾ "; }
 .notice li { margin: 3px 0; font-size: .86rem; }
 .installlog { max-height: 180px; overflow: auto; background: #0c1116; color: #cfe3d6; font-size: .74rem; line-height: 1.35; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; margin-top: 8px; }
 :root[data-theme="light"] .installlog { background: #11161c; }
+
+/* file input: visually hidden but clickable (display:none can block .click() picker) */
+.vhide { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* policy presets */
+.presetrow { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; flex-wrap: wrap; }
+.presetsel { min-width: 230px; max-width: 100%; }
+.presetdesc { flex: 1 1 260px; min-width: 200px; }

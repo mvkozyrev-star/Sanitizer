@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sanitizer</title>
   <link rel="icon" type="image/png" href="/static/icon.png" />
-  <link rel="stylesheet" href="/static/style.css?v=20260729d" />
+  <link rel="stylesheet" href="/static/style.css?v=20261202a" />
   <script>
     /* Apply the saved appearance before first paint (no flash). "system" =
        no attribute, so the OS theme (prefers-color-scheme) wins. */
@@ -85,7 +85,7 @@
         </div>
 
         <div id="dropzone" class="dropzone">
-          <input type="file" id="fileInput" multiple hidden />
+          <input type="file" id="fileInput" multiple class="vhide" />
           <div class="dz-icon">📄</div>
           <p class="dz-main"><strong>Drop files here</strong></p>
           <p class="muted small">or <button class="link" id="pickFilesBtn">browse your computer</button></p>
@@ -144,6 +144,11 @@
         </div>
 
         <h3>What must be sanitized</h3>
+        <div class="presetrow">
+          <label class="flabel" for="policyPreset">Start from a preset</label>
+          <select id="policyPreset" class="presetsel"></select>
+          <span class="muted small presetdesc" id="policyPresetDesc"></span>
+        </div>
         <div id="policyGrid" class="entgrid"></div>
 
         <h3>Always redact these terms</h3>
@@ -361,6 +366,11 @@
             any project's policy later. Changing it here does not affect existing projects.</p>
 
           <h3>What must be sanitized</h3>
+          <div class="presetrow">
+            <label class="flabel" for="setPreset">Start from a preset</label>
+            <select id="setPreset" class="presetsel"></select>
+            <span class="muted small presetdesc" id="setPresetDesc"></span>
+          </div>
           <div id="setPolicyGrid" class="entgrid"></div>
 
           <h3>Default mode</h3>
@@ -553,6 +563,11 @@
 
         <div id="wizCustom">
           <h3>What must be sanitized</h3>
+          <div class="presetrow">
+            <label class="flabel" for="wizPreset">Start from a preset</label>
+            <select id="wizPreset" class="presetsel"></select>
+            <span class="muted small presetdesc" id="wizPresetDesc"></span>
+          </div>
           <div id="wizEntGrid" class="entgrid"></div>
 
           <label class="flabel">Always redact these terms <span class="muted">(optional)</span></label>
@@ -636,6 +651,6 @@
   </div>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/static/app.js?v=20260729d"></script>
+  <script src="/static/app.js?v=20261202a"></script>
 </body>
 </html>

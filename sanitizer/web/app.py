@@ -235,24 +235,43 @@ def create_app() -> FastAPI:
 
     _picker_lock = threading.Lock()
 
+    # tkinter must own a main thread, but uvicorn runs these handlers on worker
+    # threads where tk.Tk() silently fails or hangs — which is why the in-process
+    # dialogs never appeared. Run the dialog in a short-lived CHILD process that
+    # has its own main thread; capture the chosen path(s) from stdout.
+    def _run_picker(kind: str) -> str:
+        import subprocess
+        import sys
+        if kind == "folder":
+            code = (
+                "import tkinter as tk, sys\n"
+                "from tkinter import filedialog\n"
+                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+                "p = filedialog.askdirectory("
+                "title='Choose a folder for this project')\n"
+                "r.destroy(); sys.stdout.write(p or '')\n")
+        else:
+            code = (
+                "import tkinter as tk, sys, json\n"
+                "from tkinter import filedialog\n"
+                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+                "ps = filedialog.askopenfilenames("
+                "title='Choose documents to sanitize')\n"
+                "r.destroy(); sys.stdout.write(json.dumps(list(ps or [])))\n")
+        out = subprocess.run([sys.executable, "-c", code],
+                             capture_output=True, text=True, timeout=600)
+        if out.returncode != 0:
+            raise RuntimeError((out.stderr or "").strip()[:300]
+                               or f"picker exited {out.returncode}")
+        return out.stdout.strip()
+
     @app.post("/api/pick-folder")
     def pick_folder():
         """Open the native OS folder-picker dialog (server runs locally)."""
         if not _picker_lock.acquire(blocking=False):
             raise HTTPException(409, "a folder picker is already open")
         try:
-            import tkinter as tk
-            from tkinter import filedialog
-
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            try:
-                path = filedialog.askdirectory(
-                    title="Choose a folder for this project's sanitized "
-                          "files and index")
-            finally:
-                root.destroy()
+            path = _run_picker("folder")
             return {"path": path or None}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(
@@ -267,18 +286,8 @@ def create_app() -> FastAPI:
         if not _picker_lock.acquire(blocking=False):
             raise HTTPException(409, "a picker is already open")
         try:
-            import tkinter as tk
-            from tkinter import filedialog
-
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            try:
-                paths = filedialog.askopenfilenames(
-                    title="Choose documents to sanitize")
-            finally:
-                root.destroy()
-            return {"paths": list(paths or [])}
+            out = _run_picker("files")
+            return {"paths": json.loads(out) if out else []}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(
                 500, f"file picker unavailable ({e}); drag files instead")

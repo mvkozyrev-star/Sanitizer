@@ -178,6 +178,7 @@ async function fillSettings() {
   if (um) um.checked = true;
   const pol = s.default_policy || {};
   $("#setPolicyGrid").innerHTML = entityGridHTML(new Set(pol.entities || []), "set");
+  resetPreset("#setPreset", "#setPresetDesc");
   const m = document.querySelector(`input[name="setmode"][value="${pol.default_mode || "reversible"}"]`);
   if (m) m.checked = true;
   $("#setOcr").checked = !!pol.ocr_images;
@@ -236,8 +237,7 @@ if (_resetDataRootBtn) _resetDataRootBtn.addEventListener("click", async () => {
 const _setDataRootBrowse = $("#setDataRootBrowse");
 if (_setDataRootBrowse) _setDataRootBrowse.addEventListener("click", async () => {
   try {
-    const r = shellHost ? await shellPick("pick-folder")
-                        : await jfetch("/api/pick-folder", { method: "POST" });
+    const r = await jfetch("/api/pick-folder", { method: "POST" });
     if (r.path) $("#setDataRoot").value = r.path.replace(/\//g, "\\");
   } catch (e) { toast("Folder picker unavailable — type the path. (" + e.message + ")"); }
 });
@@ -313,6 +313,7 @@ function buildWizGrid() {
   const checked = new Set(pol.entities && pol.entities.length
     ? pol.entities : state.catalog.map((e) => e.key));
   $("#wizEntGrid").innerHTML = entityGridHTML(checked, "wiz");
+  resetPreset("#wizPreset", "#wizPresetDesc");
   if ($("#wizModel")) $("#wizModel").innerHTML = modelOptionsHTML(pol.spacy_model || "auto", false);
   if ($("#wizOcr")) $("#wizOcr").checked = pol.ocr_images !== false;
   if ($("#wizPreserve")) $("#wizPreserve").checked = pol.preserve_engineering !== false;
@@ -388,8 +389,7 @@ $("#npBrowse").addEventListener("click", async () => {
   $("#npBrowse").disabled = true;
   $("#npErr").textContent = "";
   try {
-    const r = shellHost ? await shellPick("pick-folder")
-                        : await jfetch("/api/pick-folder", { method: "POST" });
+    const r = await jfetch("/api/pick-folder", { method: "POST" });
     if (r.path) $("#npPath").value = r.path.replace(/\//g, "\\");
   } catch (e) {
     $("#npErr").textContent = "Folder picker unavailable — please type the path. (" + e.message + ")";
@@ -514,6 +514,73 @@ async function loadCatalog() {
 }
 
 /* ==================== policy tab ==================== */
+/* ==================== policy presets ==================== */
+// Each preset is a tailored entity set + the engineering-preserve default for a
+// kind of work. Picking one just fills the checkboxes; the user can tweak and
+// then Save. "*" means every available entity.
+const PRESETS = [
+  { id: "general", name: "General (balanced)", preserve: true,
+    desc: "Everyday documents — people, contact details, ID numbers, financial accounts and secrets.",
+    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","DATE_TIME","API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK"] },
+  { id: "contracts", name: "Contracts & HR", preserve: false,
+    desc: "Agreements, offers, employment files — names, addresses, pay & money, client names, dates.",
+    entities: ["PERSON","ORGANIZATION","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","DATE_TIME","MONEY","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE"] },
+  { id: "financial", name: "Financial", preserve: false,
+    desc: "Invoices, statements, banking — card & account numbers, amounts, SSNs.",
+    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","US_SSN","US_ITIN","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","CRYPTO","MONEY","LOCATION","US_ZIP","DATE_TIME"] },
+  { id: "medical", name: "Medical / HIPAA", preserve: false,
+    desc: "Clinical & insurance records — identity, dates, license and account numbers.",
+    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","MEDICAL_LICENSE","DATE_TIME","US_BANK_NUMBER"] },
+  { id: "engineering", name: "Engineering / Technical (low-PII)", preserve: true,
+    desc: "Specs, drawings, manuals — only people & contact info; leaves part numbers, tags and amounts intact.",
+    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK"] },
+  { id: "code", name: "Code & Secrets", preserve: false,
+    desc: "Source, configs, logs — keys, tokens, crypto wallets, IPs, URLs, emails.",
+    entities: ["API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK","CRYPTO","IP_ADDRESS","EMAIL_ADDRESS","URL","US_BANK_NUMBER","CREDIT_CARD"] },
+  { id: "maximum", name: "Maximum (everything)", preserve: false,
+    desc: "Redact every supported type. Highest recall, most over-redaction — best for unknown or mixed content.",
+    entities: "*" },
+];
+
+function presetOptionsHTML() {
+  return `<option value="">Custom…</option>`
+    + PRESETS.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+}
+
+function applyPreset(presetId, gridSel, preserveSel, descSel) {
+  const preset = PRESETS.find((p) => p.id === presetId);
+  const d = descSel && $(descSel);
+  if (d) d.textContent = preset ? preset.desc : "";
+  if (!preset) return;
+  const wantAll = preset.entities === "*";
+  const set = wantAll ? null : new Set(preset.entities);
+  $$(gridSel + " input[data-ent]").forEach((cb) => {
+    cb.checked = wantAll || set.has(cb.dataset.ent);
+  });
+  if (preserveSel && $(preserveSel)) $(preserveSel).checked = !!preset.preserve;
+}
+
+// Reset a preset dropdown back to "Custom…" (e.g. after loading a saved policy
+// that may not match any preset).
+function resetPreset(selSel, descSel) {
+  if ($(selSel)) $(selSel).value = "";
+  if ($(descSel)) $(descSel).textContent = "";
+}
+
+(function wirePresets() {
+  const setups = [
+    ["#policyPreset", "#policyGrid", "#polPreserve", "#policyPresetDesc"],
+    ["#setPreset", "#setPolicyGrid", "#setPreserve", "#setPresetDesc"],
+    ["#wizPreset", "#wizEntGrid", "#wizPreserve", "#wizPresetDesc"],
+  ];
+  for (const [sel, grid, pres, desc] of setups) {
+    const el = $(sel);
+    if (!el) continue;
+    el.innerHTML = presetOptionsHTML();
+    el.addEventListener("change", () => applyPreset(el.value, grid, pres, desc));
+  }
+})();
+
 function entityGridHTML(checkedSet, idPrefix) {
   const groups = {};
   for (const e of state.catalog) (groups[e.group] = groups[e.group] || []).push(e);
@@ -536,6 +603,7 @@ function renderPolicy() {
   $("#polLocation").textContent = p.data_dir;
   const checked = new Set(p.policy.entities || []);
   $("#policyGrid").innerHTML = entityGridHTML(checked, "pol");
+  resetPreset("#policyPreset", "#policyPresetDesc");
   $("#polModel").innerHTML = modelOptionsHTML(p.policy.spacy_model || "auto", false);
   $("#polOcr").checked = !!p.policy.ocr_images;
   $("#polPreserve").checked = p.policy.preserve_engineering !== false;
@@ -655,29 +723,11 @@ async function stageFiles(fileList) {
   } catch (e) { toast("Upload failed: " + e.message); }
 }
 
-$("#pickFilesBtn").addEventListener("click", async () => {
+$("#pickFilesBtn").addEventListener("click", () => {
   if (!state.pid) { toast("Create or select a project first."); return; }
-  // Web/browser mode: the native file picker is reliable and always works.
-  if (!shellHost) { $("#fileInput").click(); return; }
-  const btn = $("#pickFilesBtn");
-  btn.disabled = true;
-  try {
-    // Packaged app: the native OS picker returns full paths (keeps source
-    // locations), which the browser's input can't.
-    const r = await shellPick("pick-files");
-    if (r.paths && r.paths.length) {
-      const data = await jfetch(`/api/projects/${state.pid}/stage-paths`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: r.paths }),
-      });
-      state.staged.push(...(data.staged || []));
-      (data.errors || []).forEach((er) => toast(er));
-      renderStaged();
-    }
-  } catch (e) {
-    $("#fileInput").click();   // fallback to the browser picker
-  }
-  finally { btn.disabled = false; }
+  // Native OS file picker — reliable in both the browser and the WebView2
+  // shell (both open the real OS dialog from a <input type=file> click).
+  $("#fileInput").click();
 });
 
 async function loadIngested() {
