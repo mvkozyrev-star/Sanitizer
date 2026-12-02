@@ -14,10 +14,12 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
 
 namespace Sanitizer
 {
@@ -121,6 +123,63 @@ namespace Sanitizer
     {
         private readonly WebView2 _web;
         private readonly string _url;
+        // "system" follows the Windows app theme; "light"/"dark" is the
+        // choice made in the app's own Settings (sent by the page).
+        private string _theme = "system";
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attr, ref int value, int size);
+
+        private static bool SystemIsDark()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    object v = k == null ? null : k.GetValue("AppsUseLightTheme");
+                    return v is int && (int)v == 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        // Paint the window's own title bar (drawn by Windows, outside the
+        // page) dark or light so it matches the app.
+        private void ApplyTitleBarTheme()
+        {
+            if (!IsHandleCreated) return;
+            bool dark = _theme == "dark" || (_theme != "light" && SystemIsDark());
+            int on = dark ? 1 : 0;
+            try
+            {
+                // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 2004+ / 11);
+                // 19 is the same switch on older Windows 10 builds.
+                if (DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(Handle, 19, ref on, sizeof(int));
+            }
+            catch { /* older Windows: title bar stays as the system draws it */ }
+            BackColor = dark ? Color.FromArgb(13, 17, 23) : Color.White;
+            try { _web.DefaultBackgroundColor = BackColor; } catch { }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyTitleBarTheme();
+        }
+
+        private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            try { BeginInvoke((MethodInvoker)ApplyTitleBarTheme); } catch { }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+            base.OnFormClosed(e);
+        }
 
         public MainForm(string url)
         {
@@ -141,6 +200,7 @@ namespace Sanitizer
             _web = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(_web);
             Shown += OnShown;
+            SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
         }
 
         private async void OnShown(object sender, EventArgs e)
@@ -165,6 +225,22 @@ namespace Sanitizer
                 Close();
                 return;
             }
+
+            // the page tells us which theme its Settings picked
+            _web.CoreWebView2.WebMessageReceived += (s, a) =>
+            {
+                try
+                {
+                    string m = a.TryGetWebMessageAsString();
+                    if (m != null && m.StartsWith("theme:"))
+                    {
+                        string t = m.Substring(6);
+                        _theme = (t == "dark" || t == "light") ? t : "system";
+                        ApplyTitleBarTheme();
+                    }
+                }
+                catch { }
+            };
 
             await WaitForServer(_url, 60);
             _web.CoreWebView2.Navigate(_url);

@@ -156,11 +156,21 @@ function applyTheme(t) {
       document.documentElement.removeAttribute("data-theme");
     localStorage.setItem("sanitizer-theme", t || "system");
   } catch (e) { /* storage may be unavailable */ }
+  tellShellTheme(t);
+}
+// The desktop window's title bar is drawn by Windows, outside this page —
+// tell the shell which theme is in use so it can match.
+function tellShellTheme(t) {
+  try {
+    if (window.chrome && window.chrome.webview)
+      window.chrome.webview.postMessage("theme:" + (t === "light" || t === "dark" ? t : "system"));
+  } catch (e) { /* plain browser: no shell */ }
 }
 function currentTheme() {
   try { return localStorage.getItem("sanitizer-theme") || "system"; }
   catch (e) { return "system"; }
 }
+tellShellTheme(currentTheme());
 document.addEventListener("change", (e) => {
   if (e.target && e.target.name === "theme") applyTheme(e.target.value);
 });
