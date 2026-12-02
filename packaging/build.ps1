@@ -174,10 +174,36 @@ if (Test-Path (Join-Path $Tess "tesseract.exe")) {
 # bundle the semantic-search embedding model (~35 MB) so search-by-meaning
 # works offline out of the box; skipped with a warning if not downloaded yet
 $Bge = Join-Path $Root "models\bge-small-en-v1.5"
-if (Test-Path (Join-Path $Bge "model_quantized.onnx")) {
+$BgeFiles = @{
+    "model_quantized.onnx" = "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/onnx/model_quantized.onnx"
+    "tokenizer.json"       = "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/main/tokenizer.json"
+}
+# fetch it once into <root>\models if it is not there yet (same files and
+# URLs the app itself downloads on first use - see sanitizer\semantic.py)
+foreach ($name in $BgeFiles.Keys) {
+    $dst = Join-Path $Bge $name
+    if (-not (Test-Path $dst)) {
+        try {
+            New-Item -Force -ItemType Directory $Bge | Out-Null
+            Write-Host "Downloading semantic model file $name"
+            $tmp = "$dst.part"
+            Invoke-WebRequest $BgeFiles[$name] -OutFile $tmp
+            Move-Item $tmp $dst -Force
+        } catch {
+            Write-Host "Could not download ${name}: $_" -ForegroundColor Yellow
+        }
+    }
+}
+$BgeOk = (Test-Path (Join-Path $Bge "model_quantized.onnx")) -and
+         (Test-Path (Join-Path $Bge "tokenizer.json")) -and
+         ((Get-Item (Join-Path $Bge "model_quantized.onnx")).Length -gt 10MB)
+if ($BgeOk) {
     New-Item -Force -ItemType Directory "$Pkg\app\models" | Out-Null
     Copy-Item $Bge "$Pkg\app\models\bge-small-en-v1.5" -Recurse -Force
     Write-Host "Bundled semantic model"
+} elseif ($Msix) {
+    # a Store package must work offline out of the box
+    throw "Semantic model missing at $Bge and could not be downloaded - the Store package must include it. Check the internet connection and run the build again."
 } else {
     Write-Host "WARNING: semantic model not found at $Bge - package will download it on first use" -ForegroundColor Yellow
 }
