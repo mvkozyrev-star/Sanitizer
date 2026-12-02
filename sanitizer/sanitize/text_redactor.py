@@ -850,7 +850,7 @@ def _garbled_token(tok: str) -> bool:
     return "".join(humps) != word or any(len(h) < 2 for h in humps)
 
 
-def _drop_technical_noise(results, text):
+def _drop_technical_noise(results, text, lower_words=None):
     """Extra precision for technical documents (preserve-engineering on),
     where drawings are ALL-CAPS and scanned text is full of OCR debris:
       * a single garbled token, or one adrift in a garbled region, is not a
@@ -861,6 +861,10 @@ def _drop_technical_noise(results, text):
     (COUNTY, UTILITIES, ENGINEERS...), anything with a non-dictionary word,
     places with digits, and Title-case full names."""
     words = _dict_words()
+    if lower_words:
+        # the dictionary is from 1934: the document's own lowercase words
+        # supply the modern technical vocabulary ("input", "pushbuttons")
+        words = words | frozenset(lower_words)
     out = []
     for r in results:
         if r.entity_type not in ("PERSON", "ORGANIZATION", "LOCATION", "NRP"):
@@ -1164,7 +1168,7 @@ def _detect_segment(
     results = _tidy(results, text)
     results = _drop_ordinary_phrases(results, text, lower_words)
     if preserve_engineering:
-        results = _drop_technical_noise(results, text)
+        results = _drop_technical_noise(results, text, lower_words)
         # technical documents are full of 5-digit section and part numbers
         results = [r for r in results if r.entity_type != "US_ZIP"
                    or _zip_in_context(text, r, results)]

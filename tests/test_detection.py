@@ -353,5 +353,6 @@ def test_technical_noise_filter_units():
         return _Match(ent, i, i + len(frag), 0.85)
     hits = [m("PERSON", "SCADA"), m("PERSON", "Analog Input"),
             m("PERSON", "Sarah Dunmore"), m("ORGANIZATION", "KOZYREV")]
-    kept = {text[r.start:r.end] for r in _drop_technical_noise(hits, text)}
+    kept = {text[r.start:r.end]
+            for r in _drop_technical_noise(hits, text, {"input"})}
     assert kept == {"Sarah Dunmore", "KOZYREV"}, kept
