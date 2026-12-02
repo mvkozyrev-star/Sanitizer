@@ -343,3 +343,15 @@ def test_spec_terms_not_taken_for_people(analyzer):
                  "Pilot Lights", "SCADA WORKSTATION SCREENS"):
         assert keep in out, out
     assert "Dunmore" not in out, out
+
+
+def test_technical_noise_filter_units():
+    from sanitizer.sanitize.text_redactor import _Match, _drop_technical_noise
+    text = "The SCADA system uses Analog Input cards. Call Sarah Dunmore or KOZYREV."
+    def m(ent, frag):
+        i = text.index(frag)
+        return _Match(ent, i, i + len(frag), 0.85)
+    hits = [m("PERSON", "SCADA"), m("PERSON", "Analog Input"),
+            m("PERSON", "Sarah Dunmore"), m("ORGANIZATION", "KOZYREV")]
+    kept = {text[r.start:r.end] for r in _drop_technical_noise(hits, text)}
+    assert kept == {"Sarah Dunmore", "KOZYREV"}, kept
