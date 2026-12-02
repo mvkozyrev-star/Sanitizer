@@ -109,6 +109,28 @@ class IngestReport:
         }
 
 
+_FP_KEYS = ("custom_terms", "ignore_terms", "preserve_engineering",
+            "ocr_images", "redact_images", "anonymize_filenames")
+
+
+def policy_fingerprint(policy: dict, mode: str | None = None,
+                       full: bool = True) -> str:
+    """Short hash of the settings that decide what a sanitized copy looks
+    like. With full=False the entity list and model are left out — used for
+    files processed with their own per-file choice of those two."""
+    import hashlib
+    pol = policy or {}
+    data = {k: (sorted(pol.get(k) or []) if k.endswith("_terms")
+                else pol.get(k)) for k in _FP_KEYS}
+    data["preserve_engineering"] = pol.get("preserve_engineering", True)
+    data["mode"] = mode or pol.get("default_mode", "reversible")
+    if full:
+        data["entities"] = sorted(pol.get("entities") or [])
+        data["model"] = pol.get("spacy_model") or "auto"
+    blob = json.dumps(data, sort_keys=True, default=str)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
 class Pipeline:
     """One Pipeline per project. If no project is given, paths and policy come
     from the global config (the "default" project uses exactly those paths, so
@@ -168,6 +190,14 @@ class Pipeline:
     def analyzer_engine(self) -> str:
         return getattr(self._get_analyzer(), "engine_name", "unknown")
 
+    def reprocess_candidates(self, only_outdated: bool = True) -> list[str]:
+        """Documents that can be re-run from the stored original; by default
+        only those whose sanitized copy is not known to match the current
+        project policy."""
+        return [e["doc_uid"] for e in self.source_entries()
+                if e.get("can_reprocess") and e.get("doc_uid")
+                and (not only_outdated or e.get("outdated") is not False)]
+
     def set_policy(self, policy: dict) -> None:
         self.policy = dict(policy)
 
@@ -196,6 +226,9 @@ class Pipeline:
         mode = mode or pol.get("default_mode", "reversible")
         if mode not in ("reversible", "destructive"):
             raise ValueError(f"Unknown redaction mode: {mode}")
+        custom = bool(model) or (
+            entities is not None
+            and set(entities) != set(pol.get("entities", [])))
         entities = list(entities) if entities is not None \
             else list(pol.get("entities", []))
         do_ocr = pol.get("ocr_images", True) if ocr is None else bool(ocr)
@@ -522,6 +555,10 @@ class Pipeline:
                 "sha256": sha,
                 "ingested_at": __import__("datetime").datetime.now()
                 .strftime("%Y-%m-%d %H:%M"),
+                # what this copy was sanitized with, so a later policy
+                # change can be noticed and a re-run offered
+                "policy_fp": policy_fingerprint(pol, mode, not custom),
+                "custom": custom,
             })
         except Exception:  # noqa: BLE001
             pass
@@ -769,6 +806,13 @@ class Pipeline:
             seen.add(uid)
             raw = self.raw_dir / uid
             e["has_sanitized"] = uid in docs
+            # True/False when known; None for copies made before the
+            # fingerprint was recorded
+            fp = e.pop("policy_fp", None)
+            e["custom"] = bool(e.get("custom"))
+            e["outdated"] = None if not fp else (
+                e["has_sanitized"] and fp != policy_fingerprint(
+                    self.policy, None, not e["custom"]))
             e["can_reprocess"] = bool(uid) and raw.is_dir() and any(
                 f.is_file() for f in raw.iterdir())
             out.append(e)

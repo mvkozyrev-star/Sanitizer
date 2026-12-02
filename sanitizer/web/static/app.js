@@ -639,6 +639,7 @@ $("#savePolicyBtn").addEventListener("click", async () => {
     ignore_terms: $("#polIgnore").value.split("\n")
       .map((s) => s.trim()).filter((s) => s.length >= 2),
   };
+  const before = policyKey(p.policy);
   try {
     const upd = await jfetch(`/api/projects/${p.id}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
@@ -648,8 +649,46 @@ $("#savePolicyBtn").addEventListener("click", async () => {
     if (i >= 0) state.projects[i] = upd;
     toast("Policy saved");
     onProjectChanged();
+    if (policyKey(upd.policy) !== before) offerReprocess(p.id);
   } catch (e) { toast("Save failed: " + e.message); }
 });
+
+// The settings that change what a sanitized copy looks like.
+function policyKey(pol) {
+  pol = pol || {};
+  const arr = (a) => (a || []).slice().sort();
+  return JSON.stringify([arr(pol.entities), arr(pol.custom_terms), arr(pol.ignore_terms),
+    pol.preserve_engineering !== false, !!pol.ocr_images, !!pol.redact_images,
+    !!pol.anonymize_filenames, pol.default_mode || "reversible", pol.spacy_model || "auto"]);
+}
+
+// Start one job that re-runs stored originals with the current project policy.
+// uids = specific documents; omitted = every document not known to match it.
+async function reprocessDocs(pid, uids) {
+  if (activePoll) { toast("Processing is already running — wait for it to finish."); return; }
+  try {
+    const job = await jfetch(`/api/projects/${pid}/reprocess`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(uids ? { doc_uids: uids } : { outdated: true }),
+    });
+    switchTab("ingest");
+    toast(`Processing ${job.total} document${job.total === 1 ? "" : "s"} again with the current policy…`);
+    startProgress(job.job_id);
+  } catch (e) { toast("Couldn't reprocess: " + e.message); }
+}
+
+// After the project policy changed: offer to bring existing documents in line.
+async function offerReprocess(pid) {
+  try {
+    const data = await jfetch(`/api/projects/${pid}/ingested`);
+    if (state.pid !== pid) return;
+    const n = (data.files || []).filter((f) =>
+      f.doc_uid && f.can_reprocess !== false && f.has_sanitized !== false && f.outdated !== false).length;
+    if (!n) return;
+    if (confirm(`Policy saved.\n\n${n} document${n === 1 ? " was" : "s were"} sanitized with the previous policy. Process ${n === 1 ? "it" : "them"} again now with the new policy?\n\nThe current sanitized ${n === 1 ? "copy is" : "copies are"} replaced. You can also do this later from the Documents list.`))
+      reprocessDocs(pid);
+  } catch (e) { /* the Documents list still shows which copies are out of date */ }
+}
 
 /* ---- delete project (two scopes) ---- */
 function openDelModal() {
@@ -743,6 +782,21 @@ async function loadIngested() {
     if (state.pid !== pid) return;
     const files = data.files || [];
     $("#ingestedWrap").hidden = !files.length;
+    let banner = $("#policyBanner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "policyBanner";
+      banner.className = "note";
+      $("#ingestedList").parentNode.insertBefore(banner, $("#ingestedList"));
+    }
+    const stale = files.filter((f) => f.outdated === true && f.can_reprocess !== false && f.doc_uid);
+    banner.hidden = !stale.length;
+    banner.innerHTML = stale.length
+      ? `<span>The project policy changed. ${stale.length} document${stale.length === 1 ? " was" : "s were"} sanitized with the previous policy.</span>
+         <button class="btn small" id="reprocessStaleBtn">Process ${stale.length === 1 ? "it" : "all " + stale.length} again</button>`
+      : "";
+    const sb = $("#reprocessStaleBtn");
+    if (sb) sb.addEventListener("click", () => { sb.disabled = true; reprocessDocs(pid); });
     $("#ingestedList").innerHTML = files.map((f) => {
       const origin = f.source_path
         ? `<br><span class="muted small">${esc(f.source_path)}</span>` : "";
@@ -759,6 +813,8 @@ async function loadIngested() {
       let state_ = "";
       if (f.adopted) state_ = `<span class="badge" title="Found in this folder. The original file is not stored in this project, so it can't be processed again here.">sanitized copy only</span>`;
       else if (f.has_sanitized === false) state_ = `<span class="badge" title="The sanitized copy was deleted. Use Process again to recreate it.">not sanitized</span>`;
+      else if (f.outdated === true) state_ = `<span class="badge warn" title="The project policy changed after this file was sanitized. Use Process again to apply the current policy.">policy changed</span>`;
+      else if (f.custom) state_ = `<span class="badge" title="Sanitized with its own settings (Customize), not the project policy.">custom settings</span>`;
       return `<div class="srow"><div class="srow-head">
         <div><strong>${esc(f.source_name)}</strong> ${state_}${origin}</div>
         <div class="rowtools">
@@ -825,6 +881,8 @@ async function loadIngested() {
         $("#stagedWrap").hidden = false;
         switchTab("ingest");
         const sid = staged[0].stage_id;
+        state.restaged = state.restaged || {};
+        state.restaged[sid] = true;
         toggleCustomize(sid);
         const det = document.getElementById("det_" + sid);
         if (det) det.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -947,6 +1005,25 @@ function toggleCustomize(sid) {
     } catch (e) { toast("Could not save override: " + e.message); }
     det.hidden = true;
     renderStaged();
+    // An already-processed file whose own settings just changed: offer to
+    // run it right away instead of leaving it waiting in the list.
+    const sf = state.staged.find((f) => f.stage_id === sid);
+    if (sf && state.restaged && state.restaged[sid] && !activePoll &&
+        confirm(`Settings for “${sf.filename}” changed.\n\nProcess it again now? The current sanitized copy is replaced.`)) {
+      const it = { stage_id: sid };
+      if (state.perFile[sid]) it.entities = state.perFile[sid];
+      if (state.perFileModel[sid]) it.model = state.perFileModel[sid];
+      try {
+        const job = await jfetch(`/api/projects/${state.pid}/process`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: [it], mode: selectedMode() }),
+        });
+        state.staged = state.staged.filter((f) => f.stage_id !== sid);
+        delete state.perFile[sid]; delete state.perFileModel[sid]; delete state.restaged[sid];
+        renderStaged();
+        startProgress(job.job_id);
+      } catch (e) { toast("Could not start: " + e.message); }
+    }
   });
   det.querySelector("[data-reset]").addEventListener("click", async () => {
     delete state.perFile[sid];

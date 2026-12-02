@@ -129,3 +129,36 @@ def test_documents_tab_entries_and_duplicate_folder(tmp_path, monkeypatch):
         assert not e["has_sanitized"] and e["can_reprocess"]
     finally:
         p.close()
+
+
+def test_policy_change_marks_documents_outdated(pipeline, tmp_path):
+    from sanitizer.pipeline import policy_fingerprint
+    p = pipeline
+    src = tmp_path / "note.txt"
+    src.write_text("Contact John Whitfield at 212-555-0142.", encoding="utf-8")
+    p.ingest(src)
+    e = p.source_entries()[0]
+    assert e["outdated"] is False and e["custom"] is False
+    assert "policy_fp" not in e
+
+    pol = dict(p.policy)
+    pol["custom_terms"] = ["Project Falcon"]
+    p.set_policy(pol)
+    assert p.source_entries()[0]["outdated"] is True
+    assert p.reprocess_candidates() == [e["doc_uid"]]
+
+    p.ingest(src)
+    assert p.source_entries()[0]["outdated"] is False
+    assert p.reprocess_candidates() == []
+
+    # a file with its own entity choice ignores project entity changes,
+    # but still follows the other settings
+    p.ingest(src, entities=["PERSON"])
+    assert p.source_entries()[0]["custom"] is True
+    pol2 = dict(pol); pol2["entities"] = ["PERSON", "PHONE_NUMBER"]
+    p.set_policy(pol2)
+    assert p.source_entries()[0]["outdated"] is False
+    pol3 = dict(pol2); pol3["ignore_terms"] = ["Falcon"]
+    p.set_policy(pol3)
+    assert p.source_entries()[0]["outdated"] is True
+    assert policy_fingerprint(pol3) != policy_fingerprint(pol2)

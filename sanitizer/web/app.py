@@ -751,6 +751,39 @@ def create_app() -> FastAPI:
         return {"staged": [{"stage_id": sid, "filename": src.name,
                             "size": dest.stat().st_size}]}
 
+    @app.post("/api/projects/{pid}/reprocess")
+    def reprocess_documents(pid: str, payload: dict):
+        """Re-run stored originals with the project's current policy.
+        payload: {"doc_uids": [...]} for specific documents, or
+        {"outdated": true} for every document not known to match the
+        current policy."""
+        pipeline, proj = get_pipeline(pid)
+        mode = proj.policy.get("default_mode") or "reversible"
+        allowed = set(pipeline.reprocess_candidates(only_outdated=False))
+        if payload.get("doc_uids"):
+            uids = [u for u in payload["doc_uids"] if u in allowed]
+        else:
+            uids = pipeline.reprocess_candidates(only_outdated=True)
+        items = []
+        for uid in uids:
+            try:
+                st = restage_document(pid, uid)["staged"][0]
+            except HTTPException:
+                continue
+            entry = _staged_entry(_staging_dir(proj) / st["stage_id"])
+            if entry:
+                items.append({"path": Path(entry["path"]),
+                              "filename": entry["filename"],
+                              "entities": None, "model": None,
+                              "source_path": entry.get("source_path")})
+        if not items:
+            raise HTTPException(400, "nothing to reprocess")
+        job_id = jobs.create([i["filename"] for i in items], pid)
+        threading.Thread(target=_run_job,
+                         args=(job_id, items, mode, pipeline),
+                         daemon=True).start()
+        return {"job_id": job_id, "total": len(items)}
+
     @app.get("/api/projects/{pid}/search")
     def project_search(pid: str, q: str = Query(...),
                        limit: int = Query(10, ge=1, le=100)):
