@@ -263,3 +263,37 @@ def test_common_word_org_not_spread_lowercase(analyzer):
             "A consumer reporting agency may contact banks about a consumer.")
     out = redact_text(text, analyzer, mode="destructive").text
     assert "consumer report" in out and "banks" in out, out
+
+
+# ---- round 5: technical specifications -----------------------------------
+SPEC = """BRUNSWICK COUNTY PUBLIC UTILITIES
+Prepared by: Harlow Engineering Group, Inc.
+911 Market Street, Wilmington, NC 28401
+
+DIVISION 02 - SITE WORK
+02110 CLEARING AND GRUBBING
+02741 HOT MIX ASPHALT PAVEMENT
+DIVISION 08 - DOORS AND WINDOWS
+08330 OVERHEAD ROLLING DOORS
+15050 PIPE HANGERS AND SUPPORTS
+
+The Contractor shall perform all clearing and grubbing as shown.
+The work includes site work, asphalt pavement, doors, windows and pipe hangers.
+Hot mix asphalt, overhead rolling doors and supports per division 08.
+Submit shop drawings to John R. Whitfield at jwhitfield@harlow-eng.com.
+Questions may be directed to Sarah Dunmore of Brunswick County Public Utilities.
+"""
+SPEC_ENTS = ["PERSON", "ORGANIZATION", "EMAIL_ADDRESS", "PHONE_NUMBER",
+             "LOCATION", "US_ZIP", "URL"]
+
+
+def test_spec_headings_and_section_numbers_survive(analyzer):
+    out = redact_text(SPEC, analyzer, entities=SPEC_ENTS, mode="destructive",
+                      preserve_engineering=True).text
+    for keep in ("02110 CLEARING AND GRUBBING", "02741 HOT MIX ASPHALT PAVEMENT",
+                 "08330 OVERHEAD ROLLING DOORS", "15050 PIPE HANGERS AND SUPPORTS",
+                 "DIVISION 08 - DOORS AND WINDOWS"):
+        assert keep in out, out
+    for secret in ("Whitfield", "Dunmore", "Harlow", "28401", "Brunswick",
+                   "jwhitfield"):
+        assert secret not in out, out

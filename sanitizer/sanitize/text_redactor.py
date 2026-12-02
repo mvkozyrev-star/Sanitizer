@@ -710,7 +710,101 @@ _ORG_SUFFIX = _re.compile(
     r"Ltd\.?|Limited|GmbH|PLC|LP|Co\.?|Company|Group|Holdings)$", _re.I)
 
 
-def _propagation_patterns(per_segment, segments, entities, known=None):
+_LOWER_WORD = _re.compile(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])")
+_GLUE_WORDS = frozenset({
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or",
+    "per", "the", "to", "with", "all", "new", "no", "not",
+})
+_STATE_BEFORE_ZIP = _re.compile(
+    r"(?:(?-i:\b(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|"
+    r"N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY]|PR))"
+    r"|\b(?:alabama|alaska|arizona|arkansas|california|colorado|connecticut|"
+    r"delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|"
+    r"kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|"
+    r"mississippi|missouri|montana|nebraska|nevada|hampshire|jersey|mexico|"
+    r"york|carolina|dakota|ohio|oklahoma|oregon|pennsylvania|island|"
+    r"tennessee|texas|utah|vermont|virginia|washington|wisconsin|wyoming)"
+    r"|\bzip(?:[ \t]*code)?|\bpostal[ \t]*code)[ \t,.:#\-]*$", _re.IGNORECASE)
+
+
+def _lower_words(segments) -> set:
+    """Every word the document itself writes in lowercase: its own evidence
+    of what is ordinary vocabulary rather than a name."""
+    words = set()
+    for seg in segments:
+        words.update(_LOWER_WORD.findall(seg))
+    return words
+
+
+def _is_ordinary_word(tok: str, lower_words) -> bool:
+    t = tok.lower()
+    if t in _GLUE_WORDS or t in lower_words:
+        return True
+    if len(t) < 4:
+        return False
+    for suf in ("s", "es", "ed", "ing"):
+        if t.endswith(suf) and t[:-len(suf)] in lower_words:
+            return True
+    return (t + "s") in lower_words or (t + "es") in lower_words
+
+
+def _is_ordinary_phrase(span_text: str, lower_words) -> bool:
+    """True when every word of the span is used as a plain lowercase word
+    elsewhere in the document ("PIPE HANGERS", "General Conditions")."""
+    if not lower_words:
+        return False
+    toks = _re.findall(r"[^\W\d_]+", span_text)
+    if not toks:
+        return True         # bare number tagged as a name: never one
+    if all(t.lower() in _GLUE_WORDS for t in toks):
+        return False
+    return all(_is_ordinary_word(t, lower_words) for t in toks)
+
+
+def _drop_ordinary_phrases(results, text, lower_words):
+    """NER reads headings and capitalized terms in specs and contracts as
+    people, companies and places. A hit made only of the document's own
+    ordinary words is dropped. Kept regardless: a place with a digit, a
+    company with a legal suffix, and a Title-case full name ("Bill Price")."""
+    if not lower_words:
+        return results
+    out = []
+    for r in results:
+        if r.entity_type in ("PERSON", "ORGANIZATION", "LOCATION", "NRP"):
+            seg = text[r.start:r.end]
+            has_digit = any(c.isdigit() for c in seg)
+            if has_digit and r.entity_type == "LOCATION":
+                out.append(r)       # street addresses, suites, coordinates
+                continue
+            if _is_ordinary_phrase(seg, lower_words):
+                words = seg.split()
+                full_name = (r.entity_type == "PERSON" and len(words) >= 2
+                             and all(w[:1].isupper() and not w.isupper()
+                                     for w in words))
+                legal = (r.entity_type == "ORGANIZATION"
+                         and _ORG_LEGAL.search(seg))
+                if not (full_name or legal):
+                    continue
+        out.append(r)
+    return out
+
+
+def _zip_in_context(text: str, r, results) -> bool:
+    """A bare 5-digit number is a ZIP only beside a state, a "zip" label or
+    a detected place; in specs it is usually a section or part number."""
+    seg = text[r.start:r.end]
+    if not _re.fullmatch(r"\d{5}", seg):
+        return True
+    ls = text.rfind("\n", 0, r.start) + 1
+    before = text[max(ls, r.start - 40):r.start]
+    if _STATE_BEFORE_ZIP.search(before):
+        return True
+    return any(o.entity_type == "LOCATION" and 0 <= r.start - o.end <= 3
+               for o in results)
+
+
+def _propagation_patterns(per_segment, segments, entities, known=None,
+                          lower_words=None):
     """Build regexes for values/names seen anywhere in the document, plus
     *known* (entity_type, value) pairs carried over from other documents of
     the same project."""
@@ -764,9 +858,8 @@ def _propagation_patterns(per_segment, segments, entities, known=None):
     patterns = []
     # A one-word value that the documents also use in lowercase ("consumer",
     # "banks") is an ordinary word: only its Capitalized form is spread.
-    lower_words = set()
-    for seg in segments:
-        lower_words.update(_re.findall(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])", seg))
+    if lower_words is None:
+        lower_words = _lower_words(segments)
     # longest first so the full value wins over its fragments
     for val in sorted(exact, key=len, reverse=True)[:5000]:
         pat = _re.escape(val).replace(r"\ ", r"\s+")
@@ -892,17 +985,19 @@ def redact_text(
     total = len(segments)
 
     # Pass 1 — detect per segment.
+    lower_words = _lower_words(segments)
     per_segment = []
     for i, seg in enumerate(segments):
         per_segment.append(_detect_segment(
-            seg, analyzer, entities, score_threshold, preserve_engineering))
+            seg, analyzer, entities, score_threshold, preserve_engineering,
+            lower_words))
         if on_progress:
             on_progress(i + 1, total)
 
     # Pass 2 — propagate every known-sensitive value/name document-wide,
     # then apply ignore/always-redact lists and splice.
     patterns = _propagation_patterns(per_segment, segments, entities,
-                                     known_values)
+                                     known_values, lower_words)
     out_parts: list[str] = []
     all_spans: list[Span] = []
     totals: Counter = Counter()
@@ -926,6 +1021,7 @@ def _detect_segment(
     entities: Optional[list[str]],
     score_threshold: float,
     preserve_engineering: bool = True,
+    lower_words=None,
 ) -> list:
     """Run every detector + precision filter on one segment; return matches."""
     if entities is not None and not entities:
@@ -940,6 +1036,11 @@ def _detect_segment(
     results = _merge_case_normalized(
         results, text, analyzer, entities, score_threshold)
     results = _tidy(results, text)
+    results = _drop_ordinary_phrases(results, text, lower_words)
+    if preserve_engineering:
+        # technical documents are full of 5-digit section and part numbers
+        results = [r for r in results if r.entity_type != "US_ZIP"
+                   or _zip_in_context(text, r, results)]
     # Name-recall boosters (only when PERSON is in scope):
     #  * extend "LAST, FIRST" so a comma-separated given name isn't left behind
     #  * recover names that sit after a form label ("APPLICANT …", "Name: …")
