@@ -724,6 +724,35 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "document not found")
         return {"deleted": doc_uid, "kept_original": keep_original}
 
+    @app.post("/api/projects/{pid}/documents/{doc_uid}/restage")
+    def restage_document(pid: str, doc_uid: str):
+        """Re-queue an already-ingested document for processing using the raw
+        copy Sanitizer kept at ingest time. Works for ANY file — including
+        ones added by drag-drop/browse that never had a disk path — so a doc
+        can always be re-sanitized without re-adding it."""
+        pipeline, proj = get_pipeline(pid)
+        raw_doc_dir = pipeline.raw_dir / doc_uid
+        src = None
+        if raw_doc_dir.is_dir():
+            for p in sorted(raw_doc_dir.iterdir()):
+                if p.is_file():
+                    src = p
+                    break
+        if src is None:
+            raise HTTPException(
+                404, "No stored copy of the original — please re-add the file.")
+        sdir = _staging_dir(proj)
+        with slock:
+            sid = uuid.uuid4().hex[:12]
+            sub = sdir / sid
+            sub.mkdir(parents=True, exist_ok=True)
+            dest = sub / src.name
+            shutil.copy2(src, dest)
+            (sub / POLICY_FILE).write_text(
+                json.dumps({"source_path": ""}), encoding="utf-8")
+        return {"staged": [{"stage_id": sid, "filename": src.name,
+                            "size": dest.stat().st_size}]}
+
     @app.get("/api/projects/{pid}/search")
     def project_search(pid: str, q: str = Query(...),
                        limit: int = Query(10, ge=1, le=100)):

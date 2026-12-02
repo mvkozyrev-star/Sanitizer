@@ -147,6 +147,9 @@ ORG_BOILERPLATE: frozenset[str] = frozenset({
     "department", "board", "committee", "fair labor standards act", "flsa",
     "fmla", "eeoc", "ada", "hipaa", "pto", "w2", "1099", "irs", "ssa",
     "llc", "inc", "corp", "ltd", "co", "lp", "llp", "pllc", "plc",
+    # form-field acronyms/labels NER mislabels as companies on HR/legal scans
+    "ssn", "dob", "dl", "dln", "ssn trace", "fcra", "mvr", "dmv", "ein",
+    "vin", "ofac", "poe", "aka", "dba", "eeo", "nc", "id",
 })
 
 
@@ -160,7 +163,17 @@ def _normalize_org(span_text: str) -> str:
 
 
 def is_org_boilerplate(span_text: str) -> bool:
-    return _normalize_org(span_text) in ORG_BOILERPLATE
+    s = _normalize_org(span_text)
+    if not s:
+        return True
+    if s in ORG_BOILERPLATE:
+        return True
+    # Named statutes/regulations are laws, not organizations — NER tags things
+    # like "Fair Credit Reporting Act" or "Americans with Disabilities Act" as
+    # companies on legalese forms. Drop any span that ends in "act"/"regulation".
+    if s.endswith(" act") or s.endswith(" regulation") or s == "act":
+        return True
+    return False
 
 
 # Fallback-only regexes for structured PII (Presidio has its own, better,

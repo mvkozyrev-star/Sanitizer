@@ -234,6 +234,89 @@ def _merge_case_normalized(results, text, analyzer, entities, score_threshold):
     return results
 
 
+# ---- "LAST, FIRST" given-name extension ------------------------------
+_CORP_SUFFIX = frozenset({
+    "inc", "llc", "corp", "ltd", "co", "lp", "llp", "plc", "pllc",
+    "group", "holdings", "partners", "associates", "company", "sa", "ag",
+})
+_GIVEN_AFTER_COMMA = _re.compile(r",[ \t]+([A-Z][A-Za-z'’.\-]+)")
+
+
+def _extend_comma_given_names(results, text):
+    """NER on "KOZYREV, MIKHAIL" often tags only the surname. When a PERSON
+    span is immediately followed by ", Firstname", extend it to cover the
+    given name too (skipping corporate suffixes like ", Inc")."""
+    out = []
+    for r in results:
+        if r.entity_type == "PERSON":
+            m = _GIVEN_AFTER_COMMA.match(text, r.end)
+            if (m and len(m.group(1)) >= 2
+                    and m.group(1).lower().rstrip(".") not in _CORP_SUFFIX):
+                r = _Match("PERSON", r.start, m.end(), getattr(r, "score", 0.85))
+        out.append(r)
+    return out
+
+
+# ---- label-driven form-field name recognizer -------------------------
+# Labels that are reliably followed by a PERSON name on forms/records. Each
+# captures the name value directly after it (optionally skipping a leading
+# date, e.g. "ORDER DATE 05-21-2026 Pearla Sandoval").
+_NAME_LABEL = _re.compile(
+    r"\b(?:FULL[ \t]+NAME|APPLICANT|EMPLOYEE[ \t]+NAME|EMPLOYEE|CANDIDATE|"
+    r"ORDERED[ \t]+BY|PREPARED[ \t]+BY|REQUESTED[ \t]+BY|NAME[ \t]+SEARCHED|"
+    r"ORDER[ \t]+DATE|REPORT[ \t]+DATE|NAME)\b[ \t]*[:\-]?[ \t]*",
+    _re.IGNORECASE)
+_NAME_TOKEN = _re.compile(r"[A-Z][A-Za-z'’.\-]+|[A-Z]{2,}")
+# Words that END a captured name run — form labels and non-name tokens.
+_NAME_STOP = frozenset({
+    "search", "searched", "date", "dob", "ssn", "dl", "dln", "scope",
+    "results", "result", "report", "order", "type", "reference", "phone",
+    "email", "e", "mail", "address", "addresses", "status", "valid", "issued",
+    "location", "range", "information", "trace", "no", "number", "id",
+    "standard", "years", "year", "and", "or", "the", "of", "drivers",
+    "license", "application", "note", "warning", "inc", "llc", "corp", "ltd",
+    "co", "vaco", "page", "section", "records", "found", "subject",
+})
+
+
+def _label_name_spans(text):
+    """Return PERSON spans for values that directly follow a name label."""
+    spans = []
+    for m in _NAME_LABEL.finditer(text):
+        # "Company Name", "File Name", "Product Name" … are not person names.
+        if m.group(0).strip().lower().startswith("name") and _re.search(
+                r"(?:company|business|file|product|brand|domain|user|host|"
+                r"table|field|column|event|project|folder)[ \t]*$",
+                text[max(0, m.start() - 12):m.start()].lower()):
+            continue
+        pos = m.end()
+        dm = _re.match(r"\d[\d/\-]{2,}[ \t]+", text[pos:pos + 24])
+        if dm:
+            pos += dm.end()
+        start = end = None
+        count = 0
+        while count < 4:
+            tm = _NAME_TOKEN.match(text, pos)
+            if not tm:
+                break
+            w = tm.group(0)
+            if w.lower().rstrip(".") in _NAME_STOP:
+                break
+            if start is None:
+                start = tm.start()
+            end = tm.end()
+            pos = tm.end()
+            count += 1
+            sep = _re.match(r"[ \t]*,?[ \t]*", text[pos:pos + 3])
+            if sep and sep.end():
+                pos += sep.end()
+            else:
+                break
+        if start is not None and end is not None and end - start >= 2:
+            spans.append(_Match("PERSON", start, end, 0.85))
+    return spans
+
+
 def _is_preserved(span_text: str) -> bool:
     s = " ".join(span_text.split()).strip("()[]{}.,;:- ")
     if not s:
@@ -349,6 +432,12 @@ def _redact_segment(
     # filtering — recovered hits still run the precision filters below.
     results = _merge_case_normalized(
         results, text, analyzer, entities, score_threshold)
+    # Name-recall boosters (only when PERSON is in scope):
+    #  * extend "LAST, FIRST" so a comma-separated given name isn't left behind
+    #  * recover names that sit after a form label ("APPLICANT …", "NAME …")
+    if entities is None or "PERSON" in entities:
+        results = _extend_comma_given_names(results, text)
+        results.extend(_label_name_spans(text))
     if preserve_engineering:
         # MONEY and US_ZIP are exempt: a bare amount ("60.00") or a ZIP+4
         # ("27127-1043") also fits the engineering section/drawing-number

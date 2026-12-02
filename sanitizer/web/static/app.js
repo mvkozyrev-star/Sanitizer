@@ -745,10 +745,11 @@ async function loadIngested() {
     $("#ingestedList").innerHTML = files.map((f) => {
       const origin = f.source_path
         ? `<br><span class="muted small">${esc(f.source_path)}</span>` : "";
-      // "Customize" re-processes with different settings. Only possible when
-      // the original file's location is known (not for browser uploads).
-      const customBtn = f.source_path
-        ? `<button class="link" data-recustom="${esc(f.source_path)}" title="Re-process this file with different settings">Customize</button>`
+      // "Customize" re-processes with different settings. Always available —
+      // it re-stages from the raw copy Sanitizer kept at ingest time, so it
+      // works for browser-uploaded files too (which have no disk path).
+      const customBtn = f.doc_uid
+        ? `<button class="link" data-recustom="${esc(f.doc_uid)}" title="Re-process this file with different settings">Customize</button>`
         : "";
       return `<div class="srow"><div class="srow-head">
         <div><strong>${esc(f.source_name)}</strong>${origin}</div>
@@ -773,23 +774,22 @@ async function loadIngested() {
     // per-file panel. Re-processing produces the same doc id (hash of the
     // file), so it replaces the existing sanitized copy — no duplicate.
     $$("#ingestedList [data-recustom]").forEach((b) => b.addEventListener("click", async () => {
-      const srcPath = b.dataset.recustom;
-      if (!srcPath) return;
+      const uid = b.dataset.recustom;
+      if (!uid) return;
       b.disabled = true;
       try {
-        const data = await jfetch(`/api/projects/${pid}/stage-paths`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ paths: [srcPath] }),
-        });
-        (data.errors || []).forEach((er) => toast(er));
+        const data = await jfetch(
+          `/api/projects/${pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
         const staged = data.staged || [];
         if (!staged.length) {
-          toast("Couldn't re-add the file — the original may have moved.");
+          toast("Couldn't re-add the file — no stored copy of the original.");
           b.disabled = false; return;
         }
         state.staged.push(...staged);
         renderStaged();
         $("#stagedWrap").hidden = false;
+        switchTab("ingest");
         const sid = staged[0].stage_id;
         toggleCustomize(sid);
         const det = document.getElementById("det_" + sid);
@@ -1046,11 +1046,28 @@ async function loadLibrary() {
   $$("#libraryList [data-del]").forEach((b) =>
     b.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm("Delete the sanitized copy?\n\nThe original stays attached to this project under Documents, so you can re-sanitize it anytime. To remove the original too, use its Remove button on the Documents tab.")) return;
-      await jfetch(`/api/projects/${state.pid}/documents/` + encodeURIComponent(b.dataset.del) + "?keep_original=true", { method: "DELETE" });
-      toast("Sanitized copy deleted — original kept under Documents.");
-      loadLibrary(); loadStats(); loadIngested();
+      if (!confirm("Delete the sanitized copy and re-queue the original for processing?\n\nThe sanitized output is removed and the original is put back under “Ready to process”, so you can re-run it (with different settings if you like). The original stays attached to this project either way.")) return;
+      const uid = b.dataset.del;
+      await jfetch(`/api/projects/${state.pid}/documents/` + encodeURIComponent(uid) + "?keep_original=true", { method: "DELETE" });
       $("#docDetail").hidden = true;
+      // Re-stage from Sanitizer's raw copy so "Start processing" comes right
+      // back — works even for drag-dropped files with no original disk path.
+      let restaged = false;
+      try {
+        const r = await jfetch(
+          `/api/projects/${state.pid}/documents/${encodeURIComponent(uid)}/restage`,
+          { method: "POST" });
+        if ((r.staged || []).length) { state.staged.push(...r.staged); restaged = true; }
+      } catch (err) { /* no stored copy; fall back to a plain delete */ }
+      if (restaged) {
+        renderStaged();
+        $("#stagedWrap").hidden = false;
+        toast("Sanitized copy deleted — original moved to “Ready to process”. Adjust settings, then Start processing.", 6000);
+        switchTab("ingest");
+      } else {
+        toast("Sanitized copy deleted — original kept under Documents (use Customize there to re-process).");
+      }
+      loadLibrary(); loadStats(); loadIngested();
     }));
 }
 
