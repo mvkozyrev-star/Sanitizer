@@ -117,7 +117,11 @@ def create_app() -> FastAPI:
     # ---- UI -----------------------------------------------------------
     @app.get("/", response_class=HTMLResponse)
     def home():
-        return (TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
+        # no-store so the WebView2 shell always re-fetches the page (and thus
+        # the version-stamped CSS/JS) instead of serving a cached copy after
+        # an update — otherwise a refresh can show stale UI.
+        html = (TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, max-age=0"})
 
     # ---- global info --------------------------------------------------
     @app.get("/api/updates")
