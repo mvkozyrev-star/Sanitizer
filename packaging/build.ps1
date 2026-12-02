@@ -52,6 +52,18 @@ $Pth = Get-ChildItem "$Pkg\python\python*._pth" | Select-Object -First 1
 @("python$(($PyVer -split '\.')[0..1] -join '').zip", ".", "Lib", "Lib\site-packages", "import site") |
     Set-Content $Pth.FullName
 
+# make sure the venv really holds everything the app loads (some parts, like
+# semantic search, are imported lazily and were easy to miss)
+Write-Host "Checking / installing Python dependencies in the venv"
+& $VenvPy -m pip install --quiet --disable-pip-version-check -r (Join-Path $Root "requirements.txt")
+if ($LASTEXITCODE -ne 0) { throw "pip install -r requirements.txt failed - see the messages above" }
+& $VenvPy -c "import spacy.util,sys;sys.exit(0 if spacy.util.is_package('en_core_web_lg') else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Downloading spaCy model en_core_web_lg"
+    & $VenvPy -m spacy download en_core_web_lg
+    if ($LASTEXITCODE -ne 0) { throw "could not download the spaCy model en_core_web_lg" }
+}
+
 # site-packages: copy from the venv, minus what must not ship
 Write-Host "Copying site-packages (this is the slow step)"
 $SiteSrc = Join-Path $Root ".venv\Lib\site-packages"
@@ -207,6 +219,19 @@ if ($BgeOk) {
 } else {
     Write-Host "WARNING: semantic model not found at $Bge - package will download it on first use" -ForegroundColor Yellow
 }
+
+# self-test: load every runtime component with the BUNDLED interpreter, so a
+# package that is missing something fails here instead of on the user's PC
+Write-Host "Running package self-test"
+$env:SANITIZER_HOME = Join-Path $Out "selftest-home"
+& "$Pkg\python\python.exe" (Join-Path $PSScriptRoot "selftest.py") "$Pkg\app" $(if ($Msix) { "--strict" })
+$SelfTest = $LASTEXITCODE
+Remove-Item Env:\SANITIZER_HOME
+foreach ($junk in @("$Pkg\app\data", "$Pkg\app\private", "$Out\selftest-home")) {
+    if (Test-Path $junk) { Remove-Item -Recurse -Force $junk }
+}
+Get-ChildItem "$Pkg" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+if ($SelfTest -ne 0) { throw "Package self-test failed - the package is incomplete (see [MISSING] lines above)" }
 
 # ---------------------------------------------------------------- 3. assets
 foreach ($a in @("StoreLogo.png", "Square150x150Logo.png", "Square44x44Logo.png")) {

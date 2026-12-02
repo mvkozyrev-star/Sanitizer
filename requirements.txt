@@ -20,6 +20,23 @@ presidio-anonymizer>=2.2
 presidio-image-redactor>=0.0.53
 spacy>=3.8.7          # 3.8.7+ has wheels for Python 3.13
 
+# OCR + scan clean-up (presidio-image-redactor pulls these in, but the app
+# imports them directly, so they are listed explicitly)
+pytesseract>=0.3.10
+opencv-python>=4.9
+numpy>=1.26
+
+# Semantic search (local embedding model)
+onnxruntime>=1.17
+tokenizers>=0.19
+
+# Imported directly by the app
+tldextract>=5.1
+requests>=2.31
+charset-normalizer>=3.3
+openpyxl>=3.1
+pywin32>=306; sys_platform == "win32"
+
 # Reversible-token vault encryption
 cryptography>=42.0
 
