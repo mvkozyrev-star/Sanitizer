@@ -586,6 +586,14 @@ function resetPreset(selSel, descSel) {
   }
 })();
 
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t || !t.dataset || !t.dataset.ent) return;
+  if (t.closest("#policyGrid")) resetPreset("#policyPreset", "#policyPresetDesc");
+  else if (t.closest("#setPolicyGrid")) resetPreset("#setPreset", "#setPresetDesc");
+  else if (t.closest("#wizEntGrid")) resetPreset("#wizPreset", "#wizPresetDesc");
+});
+
 function entityGridHTML(checkedSet, idPrefix) {
   const groups = {};
   for (const e of state.catalog) (groups[e.group] = groups[e.group] || []).push(e);
@@ -609,6 +617,15 @@ function renderPolicy() {
   const checked = new Set(p.policy.entities || []);
   $("#policyGrid").innerHTML = entityGridHTML(checked, "pol");
   resetPreset("#policyPreset", "#policyPresetDesc");
+  const match = PRESETS.find((ps) => {
+    const all = ps.entities === "*" ? state.catalog.map((e) => e.key) : ps.entities;
+    return all.length === checked.size && all.every((k) => checked.has(k))
+      && !!ps.preserve === (p.policy.preserve_engineering !== false);
+  });
+  if (match) {
+    $("#policyPreset").value = match.id;
+    $("#policyPresetDesc").textContent = match.desc;
+  }
   $("#polModel").innerHTML = modelOptionsHTML(p.policy.spacy_model || "auto", false);
   $("#polOcr").checked = !!p.policy.ocr_images;
   $("#polPreserve").checked = p.policy.preserve_engineering !== false;
@@ -640,17 +657,27 @@ $("#savePolicyBtn").addEventListener("click", async () => {
       .map((s) => s.trim()).filter((s) => s.length >= 2),
   };
   const before = policyKey(p.policy);
+  const btn = $("#savePolicyBtn");
+  let upd;
+  btn.disabled = true;
   try {
-    const upd = await jfetch(`/api/projects/${p.id}`, {
+    upd = await jfetch(`/api/projects/${p.id}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ policy }),
     });
-    const i = state.projects.findIndex((x) => x.id === p.id);
-    if (i >= 0) state.projects[i] = upd;
-    toast("Policy saved");
-    onProjectChanged();
-    if (policyKey(upd.policy) !== before) offerReprocess(p.id);
-  } catch (e) { toast("Save failed: " + e.message); }
+  } catch (e) {
+    toast("Policy was NOT saved: " + e.message, 7000);
+    return;
+  } finally { btn.disabled = false; }
+  // Saved. Nothing below may turn a successful save into a "failed" message.
+  const i = state.projects.findIndex((x) => x.id === p.id);
+  if (i >= 0) state.projects[i] = upd;
+  const when = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  btn.textContent = "Saved ✓";
+  setTimeout(() => { btn.textContent = "Save policy"; }, 2500);
+  toast(`Policy saved for “${upd.name}” at ${when}`);
+  try { onProjectChanged(); } catch (e) { console.error(e); }
+  if (policyKey(upd.policy) !== before) offerReprocess(p.id);
 });
 
 // The settings that change what a sanitized copy looks like.
@@ -774,7 +801,7 @@ $("#pickFilesBtn").addEventListener("click", () => {
   $("#fileInput").click();
 });
 
-async function loadIngested() {
+async function loadIngested(_retry) {
   if (!state.pid) return;
   const pid = state.pid;
   try {
@@ -892,7 +919,10 @@ async function loadIngested() {
         b.disabled = false;
       }
     }));
-  } catch (e) { /* ignore */ }
+  } catch (e) {
+    // one quiet retry, so a slow first read can't leave the list blank
+    if (!_retry) setTimeout(() => { if (state.pid === pid) loadIngested(true); }, 900);
+  }
 }
 
 function fmtSize(b) {

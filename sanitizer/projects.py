@@ -58,6 +58,42 @@ def workspace_root(path: Path) -> Path:
     return path
 
 
+def clean_stray(root: Path) -> None:
+    """Remove workspace files this app once wrote INSIDE <root>\\sanitized by
+    mistake (a project that was pointed at the inner folder): an empty nested
+    "sanitized", a tiny index, CONNECT.md / MANIFEST.md. Never touches
+    document folders."""
+    inner = root / "sanitized"
+    try:
+        if not inner.is_dir():
+            return
+        nested = inner / "sanitized"
+        if nested.is_dir() and not any(nested.iterdir()):
+            nested.rmdir()
+        idx = inner / "index.db"
+        if idx.is_file() and idx.stat().st_size <= 65536:
+            import sqlite3
+            empty = False
+            try:
+                con = sqlite3.connect(str(idx))
+                try:
+                    empty = con.execute(
+                        "SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+                finally:
+                    con.close()
+            except Exception:  # noqa: BLE001
+                empty = False
+            if empty:
+                for ext in ("", "-wal", "-shm"):
+                    Path(str(idx) + ext).unlink(missing_ok=True)
+        for name in ("CONNECT.md", "MANIFEST.md"):
+            f = inner / name
+            if f.is_file() and (root / name).exists():
+                f.unlink()
+    except OSError:
+        pass
+
+
 @dataclass
 class Project:
     id: str
@@ -306,14 +342,19 @@ class ProjectStore:
             with self._lock:
                 for other in self._projects.values():
                     try:
-                        same = Path(other.data_dir).resolve() == root.resolve()
+                        mine = root.resolve()
+                        theirs = Path(other.data_dir).resolve()
+                        same = mine == theirs
+                        # at or below the other project's "sanitized" folder
+                        inside = (theirs / "sanitized") in (mine, *mine.parents)
                     except OSError:
-                        same = False
-                    if same:
+                        same = inside = False
+                    if same or inside:
                         raise ValueError(
                             f'This folder already belongs to the project '
                             f'"{other.name}". Select that project instead of '
                             f'creating a new one.')
+            clean_stray(root)
         else:
             root = self.cfg.data_dir / "projects" / _slug(name)
         pol = default_policy(self.cfg)
@@ -322,6 +363,7 @@ class ProjectStore:
         p = Project(
             id=pid, name=name, data_dir=str(root), policy=pol,
             created_at=datetime.now(timezone.utc).isoformat(),
+            private_dir=str(PRIVATE_HOME / pid),
         )
         p.ensure_dirs()
         with self._lock:

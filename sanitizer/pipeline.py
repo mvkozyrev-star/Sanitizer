@@ -168,10 +168,10 @@ class Pipeline:
                 "redact_images": bool(rc.get("redact_images", False)),
             }
 
-        self._index = Index(self.index_db_path)
+        self._index = self._open_index()
         self._vault: Vault | None = None
         try:
-            self.adopt_existing()
+            self.sync_with_disk()
         except Exception:  # noqa: BLE001 - never block startup on this
             pass
 
@@ -196,7 +196,8 @@ class Pipeline:
         project policy."""
         return [e["doc_uid"] for e in self.source_entries()
                 if e.get("can_reprocess") and e.get("doc_uid")
-                and (not only_outdated or e.get("outdated") is not False)]
+                and (not only_outdated or e.get("outdated") is not False
+                     or not e.get("has_sanitized"))]
 
     def set_policy(self, policy: dict) -> None:
         self.policy = dict(policy)
@@ -638,6 +639,46 @@ class Pipeline:
     def list_documents(self):
         return self._index.list_documents()
 
+    def _open_index(self) -> Index:
+        """Open the search index; a file that is not a usable database (a
+        damaged index in a folder that was added as a project) is set aside
+        and rebuilt from the sanitized files instead of breaking the project."""
+        import sqlite3
+        try:
+            idx = Index(self.index_db_path)
+            idx.stats()
+            return idx
+        except sqlite3.DatabaseError:
+            stamp = __import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S")
+            for ext in ("", "-wal", "-shm"):
+                f = Path(str(self.index_db_path) + ext)
+                try:
+                    if f.exists():
+                        f.replace(f.with_name(f"{f.name}.damaged-{stamp}"))
+                except OSError:
+                    pass
+            return Index(self.index_db_path)
+
+    def sync_with_disk(self) -> tuple[int, int]:
+        """Make the index agree with the sanitized folder: forget documents
+        whose files are gone, list documents that are on disk but unknown.
+        Returns (forgotten, added)."""
+        forgotten = 0
+        if self.sanitized_dir.is_dir():
+            for d in self._index.list_documents():
+                rel = d.get("sanitized_md_path") or ""
+                if rel and not (self.data_root / rel).exists() \
+                        and not (self.sanitized_dir / d["doc_uid"]).is_dir():
+                    self._index.delete_document(d["doc_uid"])
+                    forgotten += 1
+        added = self.adopt_existing()
+        if forgotten and not added:
+            try:
+                self.write_manifest()
+            except Exception:  # noqa: BLE001
+                pass
+        return forgotten, added
+
     def adopt_existing(self) -> int:
         """List sanitized documents that are on disk but not in the index.
 
@@ -681,7 +722,10 @@ class Pipeline:
                 doc_uid=d.name,
                 source_name=md_path.name,
                 source_ext="",
-                title=md_path.stem,
+                title=next((ln.lstrip("# ").strip()[:120]
+                            for ln in text.splitlines()
+                            if ln.strip() and not ln.lstrip().startswith(
+                                ("<!--", "====="))), md_path.stem),
                 redaction_mode=mode or "reversible",
                 sanitized_md_path=md_path.relative_to(self.data_root).as_posix(),
                 source_sha256=str(meta.get("source_sha256") or ""),

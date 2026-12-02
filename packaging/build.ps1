@@ -26,11 +26,39 @@ $Pkg  = Join-Path $Out "pkg"
 Write-Host "== Sanitizer build ==" -ForegroundColor Cyan
 Write-Host "Root: $Root"
 New-Item -Force -ItemType Directory $Out | Out-Null
+$Keep = Join-Path $Out "userdata-keep"
+function Restore-UserData {
+    if (-not (Test-Path $Keep)) { return }
+    if (-not (Test-Path "$Pkg\app")) { return }   # nothing to restore into yet
+    foreach ($f in Get-ChildItem $Keep) {
+        $dst = Join-Path "$Pkg\app" $f.Name
+        if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+        Move-Item $f.FullName $dst
+    }
+    Remove-Item -Recurse -Force $Keep
+    Write-Host "Kept the existing projects, originals and vault of the test app" -ForegroundColor Green
+}
+# a failed build must not leave the test app without its data
+trap { Restore-UserData; break }
 if (Test-Path $Pkg) {
     # kill anything still running from a previous test of out\pkg (locks .pyds)
     Get-Process | Where-Object { $_.Path -and $_.Path -like "$Pkg*" } |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 700
+    # The test app in out\pkg keeps ITS OWN state under app\ (projects list,
+    # stored originals, the un-redaction vault and its key, settings). Set it
+    # aside so a rebuild never destroys it; it is put back after the build.
+    # It goes back only AFTER packaging, so it can never end up inside an
+    # MSIX or installer. A set-aside copy left by a failed build wins over
+    # whatever a half-built app wrote since.
+    foreach ($item in @("data", "private", "settings.json", "config.yaml")) {
+        $src = Join-Path "$Pkg\app" $item
+        $dst = Join-Path $Keep $item
+        if ((Test-Path $src) -and -not (Test-Path $dst)) {
+            New-Item -Force -ItemType Directory $Keep | Out-Null
+            Move-Item $src $dst
+        }
+    }
     Remove-Item -Recurse -Force $Pkg
 }
 New-Item -Force -ItemType Directory $Pkg, "$Pkg\app", "$Pkg\python", "$Pkg\Assets" | Out-Null
@@ -230,6 +258,7 @@ Remove-Item Env:\SANITIZER_HOME
 foreach ($junk in @("$Pkg\app\data", "$Pkg\app\private", "$Out\selftest-home")) {
     if (Test-Path $junk) { Remove-Item -Recurse -Force $junk }
 }
+
 Get-ChildItem "$Pkg" -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 if ($SelfTest -ne 0) { throw "Package self-test failed - the package is incomplete (see [MISSING] lines above)" }
 
@@ -308,4 +337,5 @@ if ($Inno) {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed (exit $LASTEXITCODE)" }
     Write-Host "Installer at packaging\out\SanitizerSetup.exe" -ForegroundColor Green
 }
+Restore-UserData
 Write-Host "Done." -ForegroundColor Cyan

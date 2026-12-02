@@ -162,3 +162,74 @@ def test_policy_change_marks_documents_outdated(pipeline, tmp_path):
     p.set_policy(pol3)
     assert p.source_entries()[0]["outdated"] is True
     assert policy_fingerprint(pol3) != policy_fingerprint(pol2)
+
+
+def _store(tmp_path, monkeypatch):
+    import sanitizer.projects as pj
+    monkeypatch.setattr(pj, "PRIVATE_HOME", tmp_path / "private")
+    cfg = load_config()
+    monkeypatch.setitem(cfg.raw, "data_dir", str(tmp_path / "appdata"))
+    return cfg, pj.ProjectStore(cfg)
+
+
+def test_existing_folder_edge_cases(tmp_path, monkeypatch):
+    """A fresh install pointed at folders left by an earlier one."""
+    import shutil
+    cfg, store = _store(tmp_path, monkeypatch)
+    first = store.create("First", str(tmp_path / "ws"))
+    assert first.private_dir
+    p = Pipeline(cfg, project=first)
+    src = tmp_path / "memo.txt"
+    src.write_text("Memo to Sarah Lindqvist, SSN 123-45-6789.", encoding="utf-8")
+    p.ingest(src)
+    uid = p.source_entries()[0]["doc_uid"]
+    p.close()
+
+    # the inner folder of a workspace that already has a project
+    with pytest.raises(ValueError):
+        store.create("Inner", str(tmp_path / "ws" / "sanitized"))
+
+    # documents deleted by hand: the index must not keep listing them
+    gone = tmp_path / "gone"
+    shutil.copytree(tmp_path / "ws", gone)
+    shutil.rmtree(gone / "sanitized" / uid)
+    g = Pipeline(cfg, project=store.create("Gone", str(gone)))
+    assert g.list_documents() == [] and g.source_entries() == []
+    assert g.search("Memo") == []
+    g.close()
+
+    # a file that is not a database where the index should be
+    bad = tmp_path / "bad"
+    shutil.copytree(tmp_path / "ws", bad)
+    for f in bad.glob("index.db*"):
+        f.unlink()
+    (bad / "index.db").write_bytes(b"not a database" * 100)
+    b = Pipeline(cfg, project=store.create("Bad", str(bad)))
+    assert [d["doc_uid"] for d in b.list_documents()] == [uid]
+    assert list(bad.glob("index.db.damaged-*"))
+    b.close()
+
+    # leftovers inside "sanitized" from a project once pointed at it
+    junk = tmp_path / "junk"
+    shutil.copytree(tmp_path / "ws", junk)
+    for f in junk.glob("index.db*"):
+        f.unlink()
+    (junk / "sanitized" / "sanitized").mkdir()
+    (junk / "sanitized" / "CONNECT.md").write_text("x", encoding="utf-8")
+    (junk / "CONNECT.md").write_text("x", encoding="utf-8")
+    jp = store.create("Junk", str(junk / "sanitized"))
+    assert Path(jp.data_dir) == junk
+    assert not (junk / "sanitized" / "sanitized").exists()
+    assert not (junk / "sanitized" / "CONNECT.md").exists()
+    j = Pipeline(cfg, project=jp)
+    e = j.source_entries()
+    assert len(e) == 1 and e[0]["adopted"] and not e[0]["can_reprocess"]
+    assert j.reprocess_candidates() == []
+    # adding the source again turns it into a normal, reprocessable document
+    j.ingest(src)
+    e = j.source_entries()
+    assert len(e) == 1 and e[0]["can_reprocess"] and not e[0].get("adopted")
+    # a deleted sanitized copy is picked up by "reprocess everything"
+    j.delete_sanitized(uid)
+    assert j.reprocess_candidates() == [uid]
+    j.close()
