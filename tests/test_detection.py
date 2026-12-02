@@ -328,3 +328,18 @@ def test_drawing_text_keeps_labels_and_drops_garble(analyzer):
     for secret in ("BRUNSWICK", "BOLIVIA", "HARLOW", "MARKET STREET",
                    "WILMINGTON", "28401", "MERCER", "DUKE"):
         assert secret not in out, out
+
+
+def test_spec_terms_not_taken_for_people(analyzer):
+    text = ("SCADA SYSTEMS\n2.5 SCADA WORKSTATION SCREENS\n"
+            "The SCADA system supplier shall provide Analog Input and Analog "
+            "Output modules. Selector Switches, Pushbuttons and Pilot Lights "
+            "shall be heavy-duty. Each analog input is wired to the RTU; "
+            "the selector switches and pilot lights are oil-tight.\n"
+            "Contact Sarah Dunmore, project manager, with questions.\n")
+    out = redact_text(text, analyzer, entities=["PERSON"], mode="destructive",
+                      preserve_engineering=True).text
+    for keep in ("SCADA system supplier", "Analog Input", "Selector Switches",
+                 "Pilot Lights", "SCADA WORKSTATION SCREENS"):
+        assert keep in out, out
+    assert "Dunmore" not in out, out

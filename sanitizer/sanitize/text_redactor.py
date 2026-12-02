@@ -883,6 +883,14 @@ def _drop_technical_noise(results, text):
                 continue
         elif (sum(_garbled_token(t) for t in alpha) > 0.5 * len(alpha)):
             continue
+        if (r.entity_type == "PERSON" and len(alpha) == 1
+                and alpha[0].isupper()):
+            continue        # SCADA, ICEAS: an acronym, not a person
+        if (words and r.entity_type == "PERSON" and len(alpha) >= 2
+                and not _re.search(r"\b[A-Z]\.", seg)
+                and all(t.isalpha() and _is_ordinary_word(t, words)
+                        for t in alpha)):
+            continue        # "Analog Input", "Selector Switches"
         if words and (seg.isupper() or len(alpha) == 1):
             if (r.entity_type == "LOCATION"
                     and _STATE_AFTER.match(text, r.end)):
@@ -971,6 +979,7 @@ def _propagation_patterns(per_segment, segments, entities, known=None,
                 if len(parts) >= 2:      # only full names seed part-matching
                     for p in parts:
                         if (len(p) >= 3 and p.lower() not in _NAME_PART_STOP
+                                and p.lower() not in lower_words
                                 and p.lower() not in _NAME_STOP
                                 and p.lower() not in _TITLE_AFTER_COMMA):
                             name_parts.add(p.lower())
