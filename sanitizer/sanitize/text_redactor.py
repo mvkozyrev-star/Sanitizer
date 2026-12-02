@@ -789,6 +789,115 @@ def _drop_ordinary_phrases(results, text, lower_words):
     return out
 
 
+_DICT_WORDS = None
+
+
+def _dict_words():
+    """Lowercase headwords of Webster's Second (public domain), shipped as
+    words_en.txt.gz. Proper nouns are capitalized there and so excluded."""
+    global _DICT_WORDS
+    if _DICT_WORDS is None:
+        try:
+            import gzip
+            from pathlib import Path as _P
+            raw = gzip.open(_P(__file__).with_name("words_en.txt.gz")).read()
+            _DICT_WORDS = frozenset(raw.decode("utf-8").split())
+        except Exception:  # noqa: BLE001 - missing list just disables the filter
+            _DICT_WORDS = frozenset()
+    return _DICT_WORDS
+
+
+# words that mark a real organization even when every word is ordinary
+# ("BRUNSWICK COUNTY PUBLIC UTILITIES", "CITY OF ...")
+_ORG_KEYWORD = _re.compile(
+    r"(?:^(?:city|town|county|state|university|village)[ \t]+of\b)|"
+    r"\b(?:county|energy|utilities|associates|engineers|architects|"
+    r"consultants|incorporated|corporation|university|authority|"
+    r"enterprises|industries|laboratories)\b|"
+    r"\b(?:county|energy|electric|city|town|township|village|borough|parish|district|"
+    r"authority|commission|department|dept|bureau|agency|utilities|utility|"
+    r"university|college|school|hospital|church|bank|associates|partners|"
+    r"engineers|engineering|architects|consultants|contractors|builders|"
+    r"company|corporation|incorporated|group|holdings|enterprises|industries|"
+    r"laboratories|labs|works|council|board|association|society|foundation|"
+    r"institute|ministry|government|p\.a|pllc|llc|inc|corp|ltd)\.?$",
+    _re.IGNORECASE)
+_STATE_AFTER = _re.compile(
+    r",?[ \t]+(?:(?-i:(?:A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|"
+    r"M[EDAINSOT]|N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY]|PR)"
+    r"(?![A-Za-z]))|(?:new|north|south|west|rhode)[ \t]+[a-z]+|alabama|"
+    r"alaska|arizona|arkansas|california|colorado|connecticut|delaware|"
+    r"florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|"
+    r"louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|"
+    r"missouri|montana|nebraska|nevada|ohio|oklahoma|oregon|pennsylvania|"
+    r"tennessee|texas|utah|vermont|virginia|washington|wisconsin|wyoming)\b",
+    _re.IGNORECASE)
+_VOWELS = set("aeiouyAEIOUY")
+
+
+def _garbled_token(tok: str) -> bool:
+    """OCR debris: 'slbBls', 'RcPTEGDUBPAEIGT', 'Fm', 'XX'."""
+    letters = [c for c in tok if c.isalpha()]
+    if len(letters) < 2 or len(letters) < 0.6 * len(tok):
+        return True
+    word = "".join(letters)
+    if len(word) >= 3 and not (set(word) & _VOWELS):
+        return True
+    if word.isupper() or word.islower() or word.istitle():
+        return False
+    # mixed case: allow CamelCase made of real humps (McDonald, PowerFlex)
+    humps = _re.findall(r"[A-Z][a-z]+|[A-Z]{2,}(?![a-z])|^[a-z]+", word)
+    return "".join(humps) != word or any(len(h) < 2 for h in humps)
+
+
+def _drop_technical_noise(results, text):
+    """Extra precision for technical documents (preserve-engineering on),
+    where drawings are ALL-CAPS and scanned text is full of OCR debris:
+      * a single garbled token, or one adrift in a garbled region, is not a
+        name, company or place;
+      * an ALL-CAPS or single-word hit made only of dictionary words is a
+        heading or equipment label ("ONE-LINE DIAGRAM", "CONTROL PANELS").
+    Kept regardless: companies with a legal suffix or an organization word
+    (COUNTY, UTILITIES, ENGINEERS...), anything with a non-dictionary word,
+    places with digits, and Title-case full names."""
+    words = _dict_words()
+    out = []
+    for r in results:
+        if r.entity_type not in ("PERSON", "ORGANIZATION", "LOCATION", "NRP"):
+            out.append(r)
+            continue
+        seg = text[r.start:r.end].strip()
+        has_digit = any(c.isdigit() for c in seg)
+        if r.entity_type == "LOCATION" and has_digit:
+            out.append(r)
+            continue
+        toks = _re.findall(r"[^\W_]+", seg)
+        alpha = [t for t in toks if not t.isdigit()]
+        if not alpha:
+            continue
+        if len(alpha) == 1:
+            if _garbled_token(alpha[0]):
+                continue
+            if (r.entity_type != "PERSON" and len(alpha[0]) <= 4
+                    and _window_garbled(text, r.start, r.end)):
+                continue
+        elif (sum(_garbled_token(t) for t in alpha) > 0.5 * len(alpha)):
+            continue
+        if words and (seg.isupper() or len(alpha) == 1):
+            if (r.entity_type == "LOCATION"
+                    and _STATE_AFTER.match(text, r.end)):
+                out.append(r)       # "BOLIVIA, NORTH CAROLINA"
+                continue
+            if (r.entity_type == "ORGANIZATION"
+                    and (_ORG_LEGAL.search(seg) or _ORG_KEYWORD.search(seg))):
+                out.append(r)
+                continue
+            if all(t.isalpha() and _is_ordinary_word(t, words) for t in alpha):
+                continue
+        out.append(r)
+    return out
+
+
 def _zip_in_context(text: str, r, results) -> bool:
     """A bare 5-digit number is a ZIP only beside a state, a "zip" label or
     a detected place; in specs it is usually a section or part number."""
@@ -812,12 +921,22 @@ def _propagation_patterns(per_segment, segments, entities, known=None,
     exact: dict[str, str] = {}      # normalized value -> entity type
     name_parts: set[str] = set()
     wanted = set(entities) if entities is not None else None
+    if lower_words is None:
+        lower_words = _lower_words(segments)
     for ent, val in known or ():
         if wanted is not None and ent not in wanted:
             continue
         val = " ".join(str(val).split())
         if not _known_value_trusted(ent, val):
             continue
+        if ent == "PERSON":
+            # an old false positive ("Pipe Hangers") must not come back
+            # through the project's memory
+            parts = _re.findall(r"[^\W\d_]+", val)
+            dw = _dict_words()
+            if (_is_ordinary_phrase(val, lower_words or ())
+                    or (dw and all(_is_ordinary_word(t, dw) for t in parts))):
+                continue
         exact.setdefault(val.lower(), ent)
         if ent == "ORGANIZATION":
             core = _ORG_SUFFIX.sub("", val).strip(" ,.")
@@ -858,8 +977,6 @@ def _propagation_patterns(per_segment, segments, entities, known=None,
     patterns = []
     # A one-word value that the documents also use in lowercase ("consumer",
     # "banks") is an ordinary word: only its Capitalized form is spread.
-    if lower_words is None:
-        lower_words = _lower_words(segments)
     # longest first so the full value wins over its fragments
     for val in sorted(exact, key=len, reverse=True)[:5000]:
         pat = _re.escape(val).replace(r"\ ", r"\s+")
@@ -1038,6 +1155,7 @@ def _detect_segment(
     results = _tidy(results, text)
     results = _drop_ordinary_phrases(results, text, lower_words)
     if preserve_engineering:
+        results = _drop_technical_noise(results, text)
         # technical documents are full of 5-digit section and part numbers
         results = [r for r in results if r.entity_type != "US_ZIP"
                    or _zip_in_context(text, r, results)]

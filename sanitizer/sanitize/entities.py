@@ -180,6 +180,16 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
         r"(?i)\bP\.?\s?O\.?\s?Box\s+\d{1,7}\b",
         0.7,
     ),
+    # --- ALL-CAPS street addresses (drawing title blocks) --------------------
+    # Long street words and unambiguous abbreviations only: on drawings ST,
+    # CT, DR, PL and WAY are equipment abbreviations, not streets.
+    CustomPattern(
+        "LOCATION",
+        r"(?-i:\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:[A-Z][A-Z0-9.'-]*[ \t]+){1,4}"
+        r"(?:STREET|AVENUE|AVE|BOULEVARD|BLVD|ROAD|RD|LANE|LN|DRIVE|COURT|"
+        r"PLACE|CIRCLE|TERRACE|HIGHWAY|HWY|PARKWAY|PKWY)\b\.?)",
+        0.6,
+    ),
     # --- Street addresses ---------------------------------------------------
     # Tagged LOCATION so it tokenizes with the rest of the address and is on
     # by default. Catches "280 Alexander Preston Ln" as ONE span — the leading

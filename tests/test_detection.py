@@ -297,3 +297,34 @@ def test_spec_headings_and_section_numbers_survive(analyzer):
     for secret in ("Whitfield", "Dunmore", "Harlow", "28401", "Brunswick",
                    "jwhitfield"):
         assert secret not in out, out
+
+
+DRAWING = """BRUNSWICK COUNTY PUBLIC UTILITIES
+BOLIVIA, NORTH CAROLINA
+HARLOW ENGINEERING GROUP, INC.
+911 MARKET STREET, WILMINGTON, NC 28401
+RELEASED FOR CONSTRUCTION
+E-1 ELECTRICAL LEGEND, ABBREVIATIONS AND NOTES
+E-6 EXISTING MCC1 ONE-LINE DIAGRAM
+E-20 PP1 PANEL SCHEDULE
+CONTROL PANELS, BSCR
+NEW SCREENING AND GRIT REMOVAL
+POWER AND LIGHTING PLAN
+ENGINEER OF RECORD: JAMES W. MERCER, P.E.
+slbBls| HE I HE
+[12] 20 | 1| RcPTEGDUBPAEIGT | 180 | 15 | ><T| 30
+CONTRACTOR SHALL COORDINATE WITH DUKE ENERGY FOR SERVICE
+"""
+
+
+def test_drawing_text_keeps_labels_and_drops_garble(analyzer):
+    out = redact_text(DRAWING, analyzer, entities=SPEC_ENTS,
+                      mode="destructive", preserve_engineering=True).text
+    for keep in ("RELEASED FOR CONSTRUCTION", "ONE-LINE DIAGRAM",
+                 "E-20 PP1 PANEL SCHEDULE", "CONTROL PANELS",
+                 "POWER AND LIGHTING PLAN", "slbBls", "RcPTEGDUBPAEIGT",
+                 "NEW SCREENING AND GRIT REMOVAL"):
+        assert keep in out, out
+    for secret in ("BRUNSWICK", "BOLIVIA", "HARLOW", "MARKET STREET",
+                   "WILMINGTON", "28401", "MERCER", "DUKE"):
+        assert secret not in out, out
