@@ -36,6 +36,28 @@ def _slug(name: str) -> str:
     return s or "project"
 
 
+def workspace_root(path: Path) -> Path:
+    """The folder a project should use for a path the user picked.
+
+    A workspace is <root>\\index.db + <root>\\sanitized\\<doc>\\. People
+    naturally pick the inner "sanitized" folder of an existing workspace;
+    using it as-is would create an empty sanitized\\sanitized. Step up to
+    the real root in that case so the existing files are found."""
+    try:
+        if path.name.lower() != "sanitized" or not path.is_dir():
+            return path
+        parent = path.parent
+        if (parent / "index.db").exists() or (parent / "MANIFEST.md").exists():
+            return parent
+        has_docs = any((d / "meta.json").exists()
+                       for d in path.iterdir() if d.is_dir())
+        if has_docs and not (path / "sanitized").exists():
+            return parent
+    except OSError:
+        pass
+    return path
+
+
 @dataclass
 class Project:
     id: str
@@ -189,6 +211,24 @@ class ProjectStore:
             if not p.private_dir:
                 p.private_dir = str(PRIVATE_HOME / p.id)
                 changed = True
+            # repair a project that was pointed at the inner "sanitized"
+            # folder of an existing workspace
+            fixed = workspace_root(Path(p.data_dir))
+            if str(fixed) != str(Path(p.data_dir)):
+                stray = Path(p.data_dir)
+                p.data_dir = str(fixed)
+                changed = True
+                for junk in (stray / "sanitized", stray / "index.db",
+                             stray / "MANIFEST.md", stray / "CONNECT.md"):
+                    try:        # leftovers this app created by mistake
+                        if junk.is_dir() and not any(junk.iterdir()):
+                            junk.rmdir()
+                        elif junk.is_file() and junk.name == "index.db" \
+                                and junk.stat().st_size <= 65536:
+                            for ext in ("", "-wal", "-shm"):
+                                Path(str(junk) + ext).unlink(missing_ok=True)
+                    except OSError:
+                        pass
             self._migrate_private(p)
         if changed:
             self._save()
@@ -262,6 +302,7 @@ class ProjectStore:
             if not root.is_absolute():
                 raise ValueError("Project location must be an absolute path "
                                  "(e.g. C:\\AIWork\\MyProject)")
+            root = workspace_root(root)
         else:
             root = self.cfg.data_dir / "projects" / _slug(name)
         pol = default_policy(self.cfg)

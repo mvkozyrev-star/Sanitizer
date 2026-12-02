@@ -72,3 +72,39 @@ def test_reprocessing_replaces_instead_of_duplicating(pipeline, tmp_path):
     pipeline.policy["anonymize_filenames"] = True
     pipeline.ingest(src, mode="destructive")
     assert len(pipeline.list_documents()) == 1
+
+
+def test_existing_workspace_is_recognised(tmp_path):
+    """Adding an existing sanitized folder as a project lists its files —
+    whether the user picks the workspace root or its inner 'sanitized'."""
+    from sanitizer.projects import workspace_root
+    cfg = load_config()
+    ws = tmp_path / "Old Project"
+    doc = ws / "sanitized" / "offer-letter-1a2b3c4d"
+    doc.mkdir(parents=True)
+    (doc / "offer-letter.md").write_text(
+        "<!-- Sanitized by Sanitizer | uid: offer-letter-1a2b3c4d | mode: "
+        "destructive | redactions: 3 (PERSON:2, MONEY:1) -->\n\n"
+        "Dear [REDACTED:PERSON], your salary is [REDACTED:MONEY].\n",
+        encoding="utf-8")
+    (doc / "meta.json").write_text(
+        '{"doc_uid": "offer-letter-1a2b3c4d", "mode": "destructive", '
+        '"source_sha256": "1a2b3c4d"}', encoding="utf-8")
+
+    assert workspace_root(ws / "sanitized") == ws
+    assert workspace_root(ws) == ws
+
+    proj = Project(id="old", name="Old", data_dir=str(workspace_root(ws / "sanitized")),
+                   policy=default_policy(cfg),
+                   private_dir=str(tmp_path / "private"))
+    p = Pipeline(cfg, project=proj)
+    try:
+        docs = p.list_documents()
+        assert [d["doc_uid"] for d in docs] == ["offer-letter-1a2b3c4d"]
+        assert docs[0]["entity_counts"] == {"PERSON": 2, "MONEY": 1}
+        assert docs[0]["redaction_mode"] == "destructive"
+        assert p.search("salary")            # searchable straight away
+        assert p.adopt_existing() == 0       # idempotent
+        assert not (ws / "sanitized" / "sanitized").exists()
+    finally:
+        p.close()

@@ -148,6 +148,10 @@ class Pipeline:
 
         self._index = Index(self.index_db_path)
         self._vault: Vault | None = None
+        try:
+            self.adopt_existing()
+        except Exception:  # noqa: BLE001 - never block startup on this
+            pass
 
     def _resolve_model(self, model: str | None = None) -> str | None:
         """Per-file override > project policy > global config > auto."""
@@ -596,6 +600,68 @@ class Pipeline:
 
     def list_documents(self):
         return self._index.list_documents()
+
+    def adopt_existing(self) -> int:
+        """List sanitized documents that are on disk but not in the index.
+
+        Happens when an existing workspace folder is added as a project and
+        its index.db is missing, empty or from elsewhere. Only already
+        SANITIZED text is read (sanitized/<doc>/*.md); nothing is re-processed.
+        Returns the number of documents added."""
+        if not self.sanitized_dir.is_dir():
+            return 0
+        known = {d["doc_uid"] for d in self._index.list_documents()}
+        added = 0
+        for d in sorted(self.sanitized_dir.iterdir()):
+            mp = d / "meta.json"
+            if not d.is_dir() or d.name in known or not mp.exists():
+                continue
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                meta = {}
+            mds = sorted(d.glob("*.md"))
+            if not mds:
+                continue
+            md_path = mds[0]
+            text = md_path.read_text(encoding="utf-8", errors="replace")
+            mode, counts = meta.get("mode") or "", {}
+            head = re.match(
+                r"<!-- Sanitized by Sanitizer \|[^>]*?mode: (\w+)"
+                r"[^>]*?redactions: \d+(?: \(([^)]*)\))?", text)
+            if head:
+                mode = mode or head.group(1)
+                for part in (head.group(2) or "").split(","):
+                    k, _, v = part.strip().partition(":")
+                    if k and v.strip().isdigit():
+                        counts[k] = int(v)
+            chunks = chunk_markdown(
+                text,
+                int(self.cfg.index.get("chunk_chars", 1200)),
+                int(self.cfg.index.get("chunk_overlap", 150)),
+            )
+            self._index.upsert_document(
+                doc_uid=d.name,
+                source_name=md_path.name,
+                source_ext="",
+                title=md_path.stem,
+                redaction_mode=mode or "reversible",
+                sanitized_md_path=md_path.relative_to(self.data_root).as_posix(),
+                source_sha256=str(meta.get("source_sha256") or ""),
+                char_count=len(text),
+                entity_counts=counts,
+                warnings=["Added from an existing folder: the original file "
+                          "and its un-redaction vault are not in this project."],
+                chunks=chunks,
+                images=[],
+            )
+            added += 1
+        if added:
+            try:
+                self.write_manifest()
+            except Exception:  # noqa: BLE001
+                pass
+        return added
 
     def get_document(self, doc_uid: str, include_content: bool = True):
         return self._index.get_document(doc_uid, include_content)
