@@ -811,12 +811,15 @@ $("#pickFilesBtn").addEventListener("click", () => {
   $("#fileInput").click();
 });
 
+let _ingestedSeq = 0;
 async function loadIngested(_retry) {
   if (!state.pid) return;
   const pid = state.pid;
+  const seq = ++_ingestedSeq;
   try {
     const data = await jfetch(`/api/projects/${pid}/ingested`);
     if (state.pid !== pid) return;
+    if (seq !== _ingestedSeq) return;   // a newer refresh is on its way: never paint older data over it
     const files = data.files || [];
     $("#ingestedWrap").hidden = !files.length;
     let banner = $("#policyBanner");
@@ -1127,7 +1130,13 @@ function startProgress(jobId) {
     let s;
     try { s = await jfetch("/api/ingest/status/" + jobId); } catch (e) { return; }
     renderProgress(s, seen);
-    if (s.done) { clearInterval(activePoll); activePoll = null; loadStats(); loadIngested(); loadLibrary(); }
+    if (s.done) {
+      if (!activePoll) return;          // another tick already handled the finish
+      clearInterval(activePoll); activePoll = null;
+      loadStats(); loadIngested(); loadLibrary();
+      // and once more shortly after, in case the first read raced the last write
+      setTimeout(() => { loadStats(); loadIngested(); }, 1200);
+    }
   };
   activePoll = setInterval(tick, 400);
   tick();

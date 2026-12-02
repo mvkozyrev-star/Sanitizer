@@ -1192,7 +1192,8 @@ def _detect_segment(
         # shape, and preserving it would leak the very value the user asked to
         # protect. Neither is ever an engineering identifier.
         results = [r for r in results
-                   if r.entity_type in ("MONEY", "US_ZIP")
+                   if r.entity_type in ("MONEY", "US_ZIP", "URL",
+                                        "EMAIL_ADDRESS")
                    or not _is_preserved(text[r.start:r.end])]
     # Precision filters for the noisiest NER/regex entities:
     #  * ORGANIZATION: drop ordinary contract/legal boilerplate ("the

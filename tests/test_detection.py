@@ -369,3 +369,14 @@ def test_email_does_not_make_the_name_ordinary(analyzer):
                           preserve_engineering=preserve).text
         assert "Whitfield" not in out and "John" not in out, out
         assert "Email:" in out, out
+
+
+def test_web_address_redacted_with_engineering_preserve_on(analyzer):
+    """A full URL (scheme + host + path) also fits an engineering-identifier
+    shape; it must still be redacted when URL is in the policy."""
+    for text in ("Visit https://harlow-eng.example.com/staff",
+                 "See http://intranet.acme.com/x/y-12.html for details.",
+                 "Portal: https://harlow.example.com/staff\n"):
+        r = redact_text(text, analyzer, entities=["URL", "PERSON"],
+                        mode="destructive", preserve_engineering=True)
+        assert "example.com" not in r.text and "acme.com" not in r.text, r.text
