@@ -526,9 +526,6 @@ async function loadCatalog() {
 // kind of work. Picking one just fills the checkboxes; the user can tweak and
 // then Save. "*" means every available entity.
 const PRESETS = [
-  { id: "general", name: "General (balanced)", preserve: true,
-    desc: "Everyday documents — people, contact details, ID numbers, financial accounts and secrets.",
-    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","DATE_TIME","API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK"] },
   { id: "contracts", name: "Contracts & HR", preserve: false,
     desc: "Agreements, offers, employment files — names, addresses, pay & money, client names, dates.",
     entities: ["PERSON","ORGANIZATION","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","DATE_TIME","MONEY","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE"] },
@@ -537,7 +534,7 @@ const PRESETS = [
     entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","US_SSN","US_ITIN","CREDIT_CARD","US_BANK_NUMBER","IBAN_CODE","CRYPTO","MONEY","LOCATION","US_ZIP","DATE_TIME"] },
   { id: "medical", name: "Medical / HIPAA", preserve: false,
     desc: "Clinical & insurance records — identity, dates, license and account numbers.",
-    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","MEDICAL_LICENSE","DATE_TIME","US_BANK_NUMBER"] },
+    entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","LOCATION","US_ZIP","US_SSN","US_ITIN","US_DRIVER_LICENSE","US_PASSPORT","MEDICAL_LICENSE","DATE_TIME","US_BANK_NUMBER"] },
   { id: "engineering", name: "Engineering / Technical (low-PII)", preserve: true,
     desc: "Specs, drawings, manuals — only people & contact info; leaves part numbers, tags and amounts intact.",
     entities: ["PERSON","EMAIL_ADDRESS","PHONE_NUMBER","API_KEY","AWS_ACCESS_KEY","PRIVATE_KEY_BLOCK"] },

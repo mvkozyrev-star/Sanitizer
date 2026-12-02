@@ -184,6 +184,56 @@ def _person_plausible(text: str, start: int, end: int) -> bool:
     return True
 
 
+# ---- case-normalized NER recall pass ---------------------------------
+# spaCy NER is trained on normal-case prose and misses ALL-CAPS names, which
+# are exactly how forms print them ("APPLICANT KOZYREV, MIKHAIL"). We re-run
+# NER on a copy where all-caps runs are Title-cased. Because only letter CASE
+# changes, the copy is the same length as the original and every offset maps
+# back 1:1 — so hits found on the copy index straight into the real text.
+_ALLCAPS_RUN = _re.compile(r"[A-Z](?:[A-Z]|['’-][A-Z])+")
+# Only bother with the (costly) second pass when the text actually holds an
+# all-caps NAME candidate: a long all-caps word, or two adjacent all-caps
+# words (optionally "LAST, FIRST"). Plain short acronyms alone don't trigger.
+_ALLCAPS_NAME_HINT = _re.compile(r"\b[A-Z]{5,}\b|\b[A-Z]{2,},?\s+[A-Z]{2,}\b")
+# Case-sensitive, model-driven entity types that benefit from normalization.
+# Regex entities (SSN, EMAIL, PHONE, ZIP, …) are case-insensitive already.
+_CASE_SENSITIVE_TYPES = frozenset({"PERSON", "LOCATION", "ORGANIZATION", "NRP"})
+
+
+def _titlecase_allcaps(text: str) -> str:
+    return _ALLCAPS_RUN.sub(
+        lambda m: m.group(0)[0] + m.group(0)[1:].lower(), text)
+
+
+def _merge_case_normalized(results, text, analyzer, entities, score_threshold):
+    """Append NER hits that only surface once all-caps runs are Title-cased.
+    Guarded so it never turns a short document acronym (SSN, FCRA, VACO) into
+    a bogus name: a recovered hit is accepted only when the ORIGINAL span is
+    genuinely upper-case and name-sized (multi-word, or a single word ≥5
+    letters). Recovered hits still pass the normal precision filters below."""
+    if not _ALLCAPS_NAME_HINT.search(text):
+        return results
+    norm = _titlecase_allcaps(text)
+    if norm == text:
+        return results
+    seen = {(r.start, r.end, r.entity_type) for r in results}
+    for r in analyzer.analyze(norm, entities, score_threshold):
+        if r.entity_type not in _CASE_SENSITIVE_TYPES:
+            continue
+        key = (r.start, r.end, r.entity_type)
+        if key in seen:
+            continue
+        orig = text[r.start:r.end].strip()
+        parts = [p for p in orig.replace(",", " ").split() if p]
+        if not parts or not all(p.isupper() for p in parts):
+            continue  # the normal pass already saw any non-all-caps hit
+        if len(parts) < 2 and len(parts[0]) < 5:
+            continue  # lone short acronym (SSN, FCRA, VACO) — not a name
+        results.append(r)
+        seen.add(key)
+    return results
+
+
 def _is_preserved(span_text: str) -> bool:
     s = " ".join(span_text.split()).strip("()[]{}.,;:- ")
     if not s:
@@ -295,6 +345,10 @@ def _redact_segment(
     ignore_term_rx: Optional[list] = None,
 ) -> RedactionResult:
     results = analyzer.analyze(text, entities, score_threshold)
+    # Recover ALL-CAPS names NER missed (form fields, headers) before any
+    # filtering — recovered hits still run the precision filters below.
+    results = _merge_case_normalized(
+        results, text, analyzer, entities, score_threshold)
     if preserve_engineering:
         # MONEY and US_ZIP are exempt: a bare amount ("60.00") or a ZIP+4
         # ("27127-1043") also fits the engineering section/drawing-number
