@@ -61,6 +61,8 @@ class Vault:
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_tokens_hmac
                 ON tokens(entity_type, value_hmac);
+            CREATE INDEX IF NOT EXISTS idx_tokens_value
+                ON tokens(value_hmac);
             CREATE TABLE IF NOT EXISTS counters (
                 entity_type TEXT PRIMARY KEY,
                 n           INTEGER NOT NULL DEFAULT 0
@@ -82,6 +84,19 @@ class Vault:
             row = self._conn.execute(
                 "SELECT token FROM tokens WHERE entity_type=? AND value_hmac=?",
                 (entity_type, h),
+            ).fetchone()
+            if row:
+                return row[0]
+            # One value, one token for the whole project: a company that NER
+            # calls ORGANIZATION in one file and that later becomes an
+            # always-redact CUSTOM_TERM (or is read as a PERSON on a noisy
+            # scan) must not turn into a second, unrelated token — an AI
+            # reading both files would treat them as two different parties.
+            # The first token minted for the value wins, whatever its type.
+            row = self._conn.execute(
+                "SELECT token FROM tokens WHERE value_hmac=? "
+                "ORDER BY rowid LIMIT 1",
+                (h,),
             ).fetchone()
             if row:
                 return row[0]
