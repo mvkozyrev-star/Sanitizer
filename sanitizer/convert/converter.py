@@ -111,6 +111,23 @@ def convert_document(source: Path, images_out_dir: Path,
     markdown, engine, w, encoding = _to_markdown(source, ext, on_progress)
     warnings.extend(w)
 
+    # 1a) text the Markdown engine leaves out ----------------------------
+    # MarkItDown (mammoth) drops Word headers, footers and comments, and
+    # Excel page headers/footers and cell notes. That is exactly where a
+    # client or plant name tends to live ("ACME Industries - Plant 7" on
+    # every page). Dropping it is not a leak by itself, but then the name is
+    # never learned, so it survives wherever else it is written. Pull that
+    # text in so it is checked (and remembered) like the body.
+    if ext in {".docx", ".xlsx", ".xlsm", ".pptx"}:
+        try:
+            side = _office_side_text(source, markdown)
+            if side:
+                markdown = (markdown.rstrip() + "\n\n"
+                            "# Headers, footers, comments and notes\n\n"
+                            + side + "\n")
+        except Exception as e:  # noqa: BLE001
+            warnings.append(f"Header/footer extraction failed: {e}")
+
     # 1b) flat CSV sheets (line-oriented artifacts for AI grep access) ----
     sheets: dict[str, str] = {}
     if ext == ".csv":
@@ -529,6 +546,73 @@ def _extract_zip_media(source: Path, out_dir: Path, *,
                 dest.write_bytes(data)
                 saved.append(dest)
     return saved
+
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_A_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_S_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_XL_HF = re.compile(r"&(?:\d+|[LCRPNDTZFAGHEBISUXY]|\"[^\"]*\"|K[0-9A-Fa-f]{6})")
+
+
+def _norm_cmp(t: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", t.lower())
+
+
+def _office_side_text(source: Path, markdown: str) -> str:
+    """Text of an Office file that the Markdown conversion did not include:
+    Word headers/footers/comments/text boxes, Excel page headers/footers
+    and cell notes, PowerPoint text the slide dump missed. Paragraphs that
+    already appear in *markdown* are skipped, so nothing is duplicated."""
+    import xml.etree.ElementTree as ET
+
+    have = _norm_cmp(markdown)
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def add(text: str) -> None:
+        text = " ".join(text.split())
+        key = _norm_cmp(text)
+        if len(key) < 2 or key in seen or key in have:
+            return
+        seen.add(key)
+        out.append(text)
+
+    with zipfile.ZipFile(source) as zf:
+        names = zf.namelist()
+        for name in names:
+            low = name.lower()
+            if not low.endswith(".xml"):
+                continue
+            if low.startswith("word/") and (
+                    low == "word/document.xml"
+                    or re.match(r"word/(header|footer)\d*\.xml$", low)
+                    or low in ("word/comments.xml", "word/footnotes.xml",
+                               "word/endnotes.xml")):
+                root = ET.fromstring(zf.read(name))
+                for para in root.iter(_W_NS + "p"):
+                    # a text box nested in a paragraph is also visited as
+                    # its own paragraph; duplicates are dropped by add()
+                    add("".join(t.text or "" for t in para.iter(_W_NS + "t")))
+            elif re.match(r"xl/worksheets/sheet\d*\.xml$", low):
+                root = ET.fromstring(zf.read(name))
+                for hf in root.iter(_S_NS + "headerFooter"):
+                    for part in hf:
+                        if part.text:
+                            add(_XL_HF.sub(" ", part.text))
+            elif re.match(r"xl/(comments\d*|comments/comment\d*|threadedcomments/.*)\.xml$", low):
+                root = ET.fromstring(zf.read(name))
+                for el in root.iter():
+                    if el.tag.endswith("}t") or el.tag.endswith("}text"):
+                        add("".join(el.itertext()))
+            elif re.match(r"ppt/(slides/slide|notesslides/notesslide|"
+                          r"comments/comment)\d*\.xml$", low):
+                root = ET.fromstring(zf.read(name))
+                for para in root.iter(_A_NS + "p"):
+                    add("".join(t.text or "" for t in para.iter(_A_NS + "t")))
+                for el in root.iter():
+                    if el.tag.endswith("}text") and el.text:
+                        add(el.text)
+    return "\n\n".join(out)
 
 
 def _ocr_image(path: Path) -> str:

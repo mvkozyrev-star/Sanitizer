@@ -18,6 +18,7 @@ warning so ingestion never fails because of it.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -258,3 +259,47 @@ def run_ocr(path: Path) -> str:
             except Exception:  # noqa: BLE001
                 pass
 
+
+
+# ----------------------------------------------------------------------
+#  OCR quality check
+# ----------------------------------------------------------------------
+# Below this size an image is a logo, icon or stamp: finding no text in it
+# is normal and not worth a warning.
+_QA_MIN_SIDE = 300
+_QA_MIN_AREA = 400 * 400
+
+
+def assess_ocr_text(text: str, image_path) -> str | None:
+    """Why the OCR result for one image should not be trusted, or None.
+
+    A photo of a monitor, a skewed phone shot or a faint fax OCRs to nothing
+    or to letter soup; detection then quietly finds nothing and the page
+    looks clean. Flag an image (big enough to hold a page of text) whose OCR
+    produced no text, very little text, or mostly non-words."""
+    try:
+        from PIL import Image
+        with Image.open(image_path) as im:
+            w, h = im.size
+    except Exception:  # noqa: BLE001 - unreadable image: say so
+        return "could not be opened for OCR"
+    if min(w, h) < _QA_MIN_SIDE or w * h < _QA_MIN_AREA:
+        return None
+    text = (text or "").strip()
+    if not text:
+        return "no readable text"
+    words = re.findall(r"[A-Za-z]{3,}", text)
+    if len(words) < 3:
+        return f"almost no readable text ({len(text)} characters)"
+    try:
+        from ..sanitize.text_redactor import _dict_words
+        vocab = _dict_words()
+    except Exception:  # noqa: BLE001
+        vocab = frozenset()
+    if not vocab:
+        return None
+    known = sum(1 for wd in words if wd.lower() in vocab)
+    ratio = known / len(words)
+    if len(words) >= 8 and ratio < 0.4:
+        return f"text looks garbled ({round(ratio * 100)}% recognisable words)"
+    return None

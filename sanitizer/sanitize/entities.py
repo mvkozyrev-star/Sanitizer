@@ -218,6 +218,8 @@ CUSTOM_PATTERNS: list[CustomPattern] = [
 # this set is dropped. Real company names like "Highspring LLC" normalize to
 # "highspring llc" and are NOT in the set, so they still get redacted.
 ORG_BOILERPLATE: frozenset[str] = frozenset({
+    # the app's own section headings ("Text in drawing 1 (OCR)")
+    "ocr",
     "agreement", "addendum", "exhibit", "schedule", "appendix", "attachment",
     "section", "article", "clause", "paragraph", "recital", "preamble",
     "party", "parties", "either party", "each party", "both parties",

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from .config import Config, get_config
 from .convert import convert_document
+from .convert.converter import _strip_page_markers
 from .convert.ocr import get_ocr
 from .index import Index
 from .index.chunker import chunk_markdown
@@ -247,6 +248,21 @@ class Pipeline:
                     pass
 
         sha = _sha256(source)
+        vault = self._get_vault() if mode == "reversible" else None
+        # Project memory: values already caught in this project's other
+        # documents are removed here too, even where the detector alone
+        # would miss them (a company named without its "LLC", a name in a
+        # signature block). Reversible mode only — destructive mode keeps
+        # no record of originals by design.
+        known = []
+        if vault is not None and pol.get("project_memory", True):
+            try:
+                known = vault.known_values()
+            except Exception:  # noqa: BLE001
+                known = []
+        known_texts = sorted(_name_terms(
+            _KnownSpan(t, v) for t, v in known))
+
         # Workspace naming: normally a recognizable slug of the filename;
         # with anonymize_filenames the artifacts are doc-<fingerprint> so the
         # AI-ready folder carries no trace of the original name at all.
@@ -259,15 +275,8 @@ class Pipeline:
             # the name becomes a folder and file name inside the AI-visible
             # workspace — so it goes through the same detector first.
             base = _slug(self._safe_stem(source.stem, analyzer, entities,
-                                         threshold, pol))
+                                         threshold, pol, known_texts))
             doc_uid = f"{base}-{sha[:8]}"
-
-        # The same file processed earlier under a different id (the naming
-        # rule or the anonymize option changed): replace it, don't duplicate.
-        for old in self._ledger_load():
-            if old.get("sha256") == sha and old.get("doc_uid") not in (
-                    None, doc_uid):
-                self.delete_document(old["doc_uid"])
 
         raw_doc_dir = self.raw_dir / doc_uid
         raw_img_dir = raw_doc_dir / "images"
@@ -305,6 +314,12 @@ class Pipeline:
         ocr_engine = ""
         ocr_images_read = 0
         ocr_chars = 0
+        ocr_poor: list[str] = []
+        # True when every word of the document came from OCR (a scan or a
+        # photo): then a zero-detection result needs a warning, see below.
+        from .convert.converter import IMAGE_EXTS
+        ocr_only = source.suffix.lower() in IMAGE_EXTS
+        img_label = "page/image"
         if do_ocr and imgs:
             engine_name, _fn = get_ocr()
             if engine_name is None:
@@ -313,7 +328,7 @@ class Pipeline:
                     "available (RapidOCR not installed, Tesseract not found) — "
                     "drawing/image text was NOT added to the index.")
             else:
-                from .convert.ocr import run_ocr
+                from .convert.ocr import assess_ocr_text, run_ocr
                 ocr_engine = engine_name
                 n = len(imgs)
                 parts: list[str] = []
@@ -321,6 +336,9 @@ class Pipeline:
                     emit(f"Reading drawing text (OCR) — {i + 1}/{n}",
                          0.12 + 0.28 * (i / n))
                     text = run_ocr(img).strip()
+                    problem = assess_ocr_text(text, img)
+                    if problem:
+                        ocr_poor.append(f"{img_label} {i + 1}: {problem}")
                     if text:
                         ocr_images_read += 1
                         ocr_chars += len(text)
@@ -344,22 +362,31 @@ class Pipeline:
                     scanned = (bool(embedded)
                                and len(ocr_block) >= 0.6 * len(embedded))
                     if embedded and (scanned or _looks_garbled(markdown)):
+                        ocr_only = True
                         markdown = "# Document text (OCR)\n\n" + ocr_block
                         warnings.append(
                             "Scanned document: replaced the embedded text layer "
                             "with OCR text to avoid a duplicated, lower-quality "
                             "copy.")
                     else:
+                        ocr_only = not embedded
                         markdown = (markdown
                                     + "\n\n# Drawing / image text (OCR)\n\n"
                                     + ocr_block)
+            if ocr_poor:
+                warnings.append(
+                    f"Low-quality OCR on {len(ocr_poor)} of {n} "
+                    f"page(s)/image(s) — sensitive data in them may NOT have "
+                    f"been detected: " + "; ".join(ocr_poor[:20])
+                    + ("; …" if len(ocr_poor) > 20 else "")
+                    + ". Check them by eye, or rescan/photograph them "
+                      "straight-on at higher resolution and process again.")
         emit("Drawing text read" if ocr_images_read else "OCR step done", 0.40)
 
         # Guard (fail closed): a document whose text could not be read must
         # never be published as a clean "0 PII" result — nothing in it was
         # actually checked. Stop this file with an explicit error instead of
         # writing an empty "sanitized" artifact into the AI-visible workspace.
-        from .convert.converter import _strip_page_markers
         if len(_strip_page_markers(markdown)) < 16:
             self._discard_outputs(doc_uid)
             if imgs and not do_ocr:
@@ -383,24 +410,10 @@ class Pipeline:
                 "the workspace.")
 
         # 3) redact text  (0.40 -> 0.85)
-        vault = self._get_vault() if mode == "reversible" else None
-
         def _seg_cb(done, total):
             if total:
                 emit(f"Removing sensitive data — segment {done}/{total}",
                      0.40 + 0.45 * (done / total))
-
-        # Project memory: values already caught in this project's other
-        # documents are removed here too, even where the detector alone
-        # would miss them (a company named without its "LLC", a name in a
-        # signature block). Reversible mode only — destructive mode keeps
-        # no record of originals by design.
-        known = []
-        if vault is not None and pol.get("project_memory", True):
-            try:
-                known = vault.known_values()
-            except Exception:  # noqa: BLE001
-                known = []
 
         red = redact_text(
             markdown, analyzer,
@@ -416,9 +429,55 @@ class Pipeline:
         sanitized_md = red.text
         emit("Sensitive data removed", 0.85)
 
-        # Title must come from SANITIZED text (raw first lines may contain PII).
+        # The file name was cleaned before the body was read. A client name
+        # that the detector cannot see in "ACME_plant_2026_final" on its own
+        # IS found in the body ("ACME Industries ... ACME"), so check the
+        # name again against every value just removed from this document and
+        # rename the workspace folder if anything in it matches.
+        if not pol.get("anonymize_filenames", False):
+            body_values = sorted(_name_terms(red.spans))
+            new_base = _slug(self._safe_stem(
+                source.stem, analyzer, entities, threshold, pol,
+                known_texts + body_values))
+            if new_base != base:
+                new_uid = f"{new_base}-{sha[:8]}"
+                new_raw = self.raw_dir / new_uid
+                new_san = self.sanitized_dir / new_uid
+                for old_d, new_d in ((raw_doc_dir, new_raw),
+                                     (san_doc_dir, new_san)):
+                    if new_d.exists():
+                        shutil.rmtree(new_d, ignore_errors=True)
+                    shutil.move(str(old_d), str(new_d))
+                imgs = [new_raw / Path(i).relative_to(raw_doc_dir)
+                        for i in imgs]
+                self._index.delete_document(doc_uid)
+                base, doc_uid = new_base, new_uid
+                raw_doc_dir, raw_img_dir = new_raw, new_raw / "images"
+                san_doc_dir, san_img_dir = new_san, new_san / "images"
+
+        # A scan that comes back with nothing to redact is far more often an
+        # OCR miss (a photo of a monitor, a skewed fax) than a clean page.
+        # Never let that pass as "0 PII" without saying so.
+        if ocr_only and not red.entity_counts:
+            warnings.append(
+                "No sensitive data was found, and all of this document's "
+                "text came from OCR. On a scan or photo that usually means "
+                "the text was not read well, not that the page is clean — "
+                "check the original by eye before sharing it.")
+
+        # The same file processed earlier under a different id (the naming
+        # rule, the anonymize option or the project's known names changed):
+        # replace it, don't duplicate. Done only now, once the source has
+        # been copied and read — on a re-run the source IS the old copy.
+        for old in self._ledger_load():
+            if old.get("sha256") == sha and old.get("doc_uid") not in (
+                    None, doc_uid):
+                self.delete_document(old["doc_uid"])
+
+        # Title must come from SANITIZED text (raw first lines may contain
+        # PII); never fall back to the source file name.
         from .convert.converter import _guess_title
-        title = _guess_title(sanitized_md, source)
+        title = _guess_title(sanitized_md, Path(base))
 
         # 4) optional local image scrubbing  (0.85 -> 0.95)
         from .sanitize.image_redactor import scrub_available
@@ -437,8 +496,21 @@ class Pipeline:
                          0.85 + 0.10 * (i / max(1, n_img)))
                     # numbered, never the source-derived image file name
                     dst = san_img_dir / f"image-{i + 1:04d}.png"
-                    res = redact_image(img, dst, entities=entities,
-                                       score_threshold=threshold)
+                    res = redact_image(
+                        img, dst, entities=entities,
+                        score_threshold=threshold,
+                        # boxes go over everything the TEXT pass removed
+                        # (custom terms, project memory, propagated names),
+                        # not only what the image detector finds by itself
+                        deny_terms=sorted(
+                            {sp.text for sp in red.spans if sp.text}
+                            | set(pol.get("custom_terms") or [])))
+                    if res.warning:
+                        warnings.append(res.warning)
+                    if not res.redacted:
+                        # fail closed: an image that could not be scrubbed
+                        # stays private; it never enters the workspace
+                        continue
                     rel = res.output_path.relative_to(self.data_root).as_posix()
                     image_records.append({
                         "path": rel,
@@ -446,8 +518,6 @@ class Pipeline:
                         "entities": res.entities,
                         "warning": res.warning,
                     })
-                    if res.warning:
-                        warnings.append(res.warning)
         emit("Images processed", 0.95)
 
         # 5) write sanitized markdown (+ header)
@@ -472,8 +542,17 @@ class Pipeline:
                     custom_terms=pol.get("custom_terms") or [],
                     ignore_terms=pol.get("ignore_terms") or [],
                 )
-                if multi and _slug(sheet_name) != base:
-                    csv_name = f"{base}__{_slug(sheet_name)}.csv"
+                # a sheet name is a file name in the workspace: it gets the
+                # same check as the document name ("ACME Plant 7" tab)
+                sheet_slug = _slug(self._safe_stem(
+                    sheet_name, analyzer, entities, threshold, pol,
+                    known_texts + sorted(_name_terms(red.spans))))
+                if multi and sheet_slug != base:
+                    csv_name = f"{base}__{sheet_slug}.csv"
+                    k = 2
+                    while (san_doc_dir / csv_name).exists():
+                        csv_name = f"{base}__{sheet_slug}-{k}.csv"
+                        k += 1
                 else:
                     csv_name = f"{base}.csv"
                 csv_path = san_doc_dir / csv_name
@@ -580,17 +659,27 @@ class Pipeline:
 
     # ------------------------------------------------------------------
     def _safe_stem(self, stem: str, analyzer, entities, threshold,
-                   pol) -> str:
-        """The file name with anything the policy would redact removed."""
+                   pol, extra_terms=None) -> str:
+        """The file name with anything the policy would redact removed.
+
+        extra_terms: values known to be sensitive in this project or this
+        document (removed from the name too). Only those that occur in the
+        name are passed on, so a large project vault stays cheap here."""
         text = re.sub(r"[_\-=+.]+", " ", stem).strip()
         if not text:
             return "doc"
+        flat = " " + " ".join(re.sub(r"[_\-=+.]+", " ", text).split()).lower() + " "
+        hits = []
+        for t in extra_terms or []:
+            t = " ".join(re.sub(r"[_\-=+.]+", " ", str(t)).split())
+            if len(t) >= 2 and t.lower() in flat:
+                hits.append(t)
         try:
             red = redact_text(
                 text, analyzer, entities=entities, score_threshold=threshold,
                 mode="destructive", destructive_marker="X", vault=None,
                 preserve_engineering=False,
-                custom_terms=pol.get("custom_terms") or [],
+                custom_terms=list(pol.get("custom_terms") or []) + hits,
                 ignore_terms=pol.get("ignore_terms") or [])
             cleaned = re.sub(r"\[X:[A-Z_]+\]", " ", red.text)
             # ids glued to a word ("ESDocID161344633") have no boundary for
@@ -1002,6 +1091,36 @@ class Pipeline:
         self._index.close()
         if self._vault:
             self._vault.close()
+
+
+# Words that make up company names without identifying one
+_NAME_GLUE = frozenset("""
+the and of for inc llc ltd corp corporation company co plc gmbh group
+industries holdings international services systems partners associates
+mr mrs ms dr jr sr
+""".split())
+
+
+@dataclass
+class _KnownSpan:
+    entity_type: str
+    text: str
+
+
+def _name_terms(spans) -> set:
+    """Values removed from a document, plus the single words of its person
+    and company names: a file name carries "ACME" or "Hiddenfield" alone far
+    more often than the full "ACME Industries LLC"."""
+    out = set()
+    for sp in spans:
+        if not sp.text:
+            continue
+        out.add(sp.text)
+        if sp.entity_type in ("PERSON", "ORGANIZATION", "CUSTOM_TERM"):
+            for w in re.findall(r"[^\W\d_]{3,}", sp.text):
+                if w.lower() not in _NAME_GLUE:
+                    out.add(w)
+    return out
 
 
 def _md_header(source_name: str, doc_uid: str, mode: str, counts: dict) -> str:
